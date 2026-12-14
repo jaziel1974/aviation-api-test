@@ -1,0 +1,13 @@
+# Keep the build context small: the image is built from the sources, never from a local build.
+target/
+.git/
+.idea/
+*.iml
+.vscode/
+.DS_Store
+.claude/
+docs/
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore
