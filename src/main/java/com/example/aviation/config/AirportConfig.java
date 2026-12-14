@@ -28,8 +28,8 @@ class AirportConfig {
     Cache<IcaoCode, Optional<Airport>> airportCache(AirportCacheProperties properties, MeterRegistry meterRegistry) {
         Cache<IcaoCode, Optional<Airport>> cache = Caffeine.newBuilder()
                 .maximumSize(properties.maximumSize())
-                .expireAfter(Expiry.<IcaoCode, Optional<Airport>>writing((icaoCode, airport) ->
-                        airport.isPresent() ? properties.foundTtl() : properties.notFoundTtl()))
+                .expireAfter(Expiry.<IcaoCode, Optional<Airport>>writing((icaoCode, result) ->
+                        result.isPresent() ? properties.foundTtl() : properties.notFoundTtl()))
                 .recordStats()
                 .build();
         return CaffeineCacheMetrics.monitor(meterRegistry, cache, "airports");

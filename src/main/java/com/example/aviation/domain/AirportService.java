@@ -10,22 +10,22 @@ import java.util.Optional;
 public class AirportService {
 
     private final AirportProvider airportProvider;
-    private final Cache<IcaoCode, Optional<Airport>> lookups;
+    private final Cache<IcaoCode, Optional<Airport>> airportCache;
 
-    public AirportService(AirportProvider airportProvider, Cache<IcaoCode, Optional<Airport>> lookups) {
+    public AirportService(AirportProvider airportProvider, Cache<IcaoCode, Optional<Airport>> airportCache) {
         this.airportProvider = airportProvider;
-        this.lookups = lookups;
+        this.airportCache = airportCache;
     }
 
     public Optional<Airport> lookUp(IcaoCode icaoCode) {
-        Optional<Airport> cached = lookups.getIfPresent(icaoCode);
+        Optional<Airport> cached = airportCache.getIfPresent(icaoCode);
         if (cached != null) {
             return cached;
         }
         // Not Cache.get(key, loader): its loader runs inside a synchronized block, and a blocking Airport Provider
         // call there would pin the virtual thread (ADR-0003). Two concurrent misses may both ask the provider.
-        Optional<Airport> airport = airportProvider.findByIcao(icaoCode);
-        lookups.put(icaoCode, airport);
-        return airport;
+        Optional<Airport> result = airportProvider.findByIcao(icaoCode);
+        airportCache.put(icaoCode, result);
+        return result;
     }
 }

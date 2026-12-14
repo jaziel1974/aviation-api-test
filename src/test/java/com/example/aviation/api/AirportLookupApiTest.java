@@ -11,7 +11,6 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.example.aviation.domain.IcaoCode;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
@@ -19,6 +18,7 @@ import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -46,12 +46,12 @@ class AirportLookupApiTest {
     String wireMockBaseUrl;
 
     @Autowired
-    Cache<IcaoCode, ?> airportCache;
+    List<Cache<?, ?>> caches;
 
-    /** The Spring context, and so the cache, is shared by every test: start each one cold. WireMock resets itself. */
+    /** The Spring context, and so every cache, is shared by every test: start each one cold. WireMock resets itself. */
     @BeforeEach
-    void startWithAnEmptyCache() {
-        airportCache.invalidateAll();
+    void startWithEmptyCaches() {
+        caches.forEach(Cache::invalidateAll);
     }
 
     @Test
