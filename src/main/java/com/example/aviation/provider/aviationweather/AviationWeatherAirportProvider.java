@@ -33,7 +33,7 @@ import org.springframework.web.client.RestClientException;
  */
 public class AviationWeatherAirportProvider implements AirportProvider {
 
-    private static final ParameterizedTypeReference<List<AviationWeatherAirport>> AIRPORTS =
+    private static final ParameterizedTypeReference<List<AviationWeatherAirport>> AIRPORT_LIST =
             new ParameterizedTypeReference<>() {};
 
     private final RestClient restClient;
@@ -78,7 +78,7 @@ public class AviationWeatherAirportProvider implements AirportProvider {
                                     .queryParam("format", "json")
                                     .build())
                             .retrieve()
-                            .body(AIRPORTS);
+                            .body(AIRPORT_LIST);
                 } catch (RestClientException e) {
                     throw asIoErrorWhenTheBodyBrokeOff(e);
                 }

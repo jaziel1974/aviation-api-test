@@ -106,7 +106,7 @@ class ObservabilityApiTest {
         assertThat(after).containsPattern("(?m)^cache_size\\{cache=\"airports-last-known-good\"\\} ");
     }
 
-    /** ADR-0004: operators can alert on prolonged degradation. */
+    /** ADR-0004: operators can alert when Airports are served stale for a long time. */
     @Test
     void countsEveryAirportServedStale() throws Exception {
         airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
