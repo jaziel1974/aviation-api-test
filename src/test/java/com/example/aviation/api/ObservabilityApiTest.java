@@ -15,6 +15,7 @@ import com.github.benmanes.caffeine.cache.Cache;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +24,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.skyscreamer.jsonassert.JSONAssert;
+import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
@@ -231,6 +234,113 @@ class ObservabilityApiTest {
 
     private void assertUuid(String requestId) {
         assertThat(requestId).matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    }
+
+    @Test
+    void servesTheSwaggerUi() {
+        ResponseEntity<String> response = http.getForEntity("/swagger-ui.html", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getContentType().isCompatibleWith(MediaType.TEXT_HTML)).isTrue();
+        assertThat(response.getBody()).contains("Swagger UI");
+    }
+
+    /** The example is compared with what the service really answers, so the two never drift apart. */
+    @Test
+    void documentsTheAirportLookupWithARealExample() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        String real = http.getForEntity("/api/v1/airports/KJFK", String.class).getBody();
+
+        JsonNode ok = airportLookupDocs().at("/responses/200");
+
+        JsonNode example = ok.at("/content/application~1json/examples/KJFK/value");
+        assertThat(example.isMissingNode()).as("the KJFK example is documented").isFalse();
+        JSONAssert.assertEquals(real, example.toString(), JSONCompareMode.STRICT);
+        assertThat(ok.at("/headers/X-Data-Stale/description").asText()).contains("last-known-good store");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "400 | Bad Request           | The ICAO Code must be exactly four letters or digits.",
+        "404 | Not Found             | No Airport was found for ICAO Code ZZZZ.",
+        "502 | Bad Gateway           | The Airport Provider returned a response that could not be used. Try again later.",
+        "503 | Service Unavailable   | The Airport Provider is unavailable. Try again later.",
+        "504 | Gateway Timeout       | The Airport Provider did not answer in time. Try again later."
+    })
+    void documentsEachErrorWithAProblemDetailsExample(int status, String title, String detail) throws Exception {
+        JsonNode error = airportLookupDocs().at("/responses/" + status);
+
+        JsonNode examples = error.at("/content/application~1problem+json/examples");
+        assertThat(examples.size()).as("examples of the %s", status).isEqualTo(1);
+        JsonNode example = examples.elements().next().path("value");
+        assertThat(example.path("type").asText()).isEqualTo("about:blank");
+        assertThat(example.path("title").asText()).isEqualTo(title);
+        assertThat(example.path("status").asInt()).isEqualTo(status);
+        assertThat(example.path("detail").asText()).isEqualTo(detail);
+        assertThat(example.path("instance").asText()).startsWith("/api/v1/airports/");
+    }
+
+    @Test
+    void documentsWhenToRetryAfterTheAirportProviderIsUnavailable() throws Exception {
+        JsonNode unavailable = airportLookupDocs().at("/responses/503");
+
+        assertThat(unavailable.at("/headers/Retry-After/description").asText()).isNotBlank();
+        assertThat(unavailable.at("/headers/Retry-After/schema/type").asText()).isEqualTo("integer");
+    }
+
+    @Test
+    void describesTheApiOfTheRunningBuild() throws Exception {
+        JsonNode build = new ObjectMapper().readTree(http.getForObject("/actuator/info", String.class)).path("build");
+
+        JsonNode info = new ObjectMapper().readTree(http.getForObject("/v3/api-docs", String.class)).path("info");
+
+        assertThat(info.path("title").asText()).isEqualTo("Aviation API");
+        assertThat(info.path("version").asText()).isEqualTo(build.path("version").asText());
+        assertThat(info.path("description").asText()).contains("Airport Provider");
+    }
+
+    @Test
+    void documentsTheIcaoCodeParameter() throws Exception {
+        JsonNode lookup = airportLookupDocs();
+
+        assertThat(lookup.path("parameters"))
+                .filteredOn(parameter -> parameter.path("name").asText().equals("icaoCode"))
+                .singleElement()
+                .satisfies(parameter -> {
+                    assertThat(parameter.path("in").asText()).isEqualTo("path");
+                    assertThat(parameter.path("description").asText()).contains("four letters or digits");
+                    assertThat(parameter.path("example").asText()).isEqualTo("KJFK");
+                });
+    }
+
+    @Test
+    void documentsTheRequestIdOnTheRequestAndOnEveryResponse() throws Exception {
+        JsonNode lookup = airportLookupDocs();
+
+        assertThat(lookup.path("parameters"))
+                .filteredOn(parameter -> parameter.path("name").asText().equals(REQUEST_ID))
+                .singleElement()
+                .satisfies(parameter -> {
+                    assertThat(parameter.path("in").asText()).isEqualTo("header");
+                    assertThat(parameter.path("required").asBoolean()).isFalse();
+                    assertThat(parameter.at("/schema/pattern").asText()).isEqualTo("^[A-Za-z0-9._-]{1,64}$");
+                });
+        assertThat(lookup.path("responses").properties())
+                .extracting(Map.Entry::getKey)
+                .containsExactlyInAnyOrder("200", "400", "404", "502", "503", "504");
+        assertThat(lookup.path("responses").properties()).allSatisfy(response ->
+                assertThat(response.getValue().at("/headers/" + REQUEST_ID + "/description").asText())
+                        .as("X-Request-Id on the %s", response.getKey())
+                        .isNotBlank());
+    }
+
+    /** The OpenAPI description of {@code GET /api/v1/airports/{icaoCode}}. */
+    private JsonNode airportLookupDocs() throws Exception {
+        ResponseEntity<String> response = http.getForEntity("/v3/api-docs", String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JsonNode operation = new ObjectMapper().readTree(response.getBody()).at("/paths/~1api~1v1~1airports~1{icaoCode}/get");
+        assertThat(operation.isMissingNode()).as("GET /api/v1/airports/{icaoCode} is documented").isFalse();
+        return operation;
     }
 
     private ResponseEntity<String> getWithRequestId(String path, String requestId) {

@@ -33,7 +33,9 @@ class RequestIdFilter extends OncePerRequestFilter {
      * Bounded, and nothing that could forge or break a log line (CR, LF, quotes, spaces, markup). UUIDs, ULIDs and most
      * tracing IDs fit. A malformed ID is replaced, never echoed or logged.
      */
-    private static final Pattern WELL_FORMED = Pattern.compile("[A-Za-z0-9._-]{1,64}");
+    static final String WELL_FORMED_PATTERN = "^[A-Za-z0-9._-]{1,64}$";
+
+    private static final Pattern WELL_FORMED = Pattern.compile(WELL_FORMED_PATTERN);
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
