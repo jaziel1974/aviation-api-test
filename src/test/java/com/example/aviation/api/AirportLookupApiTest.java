@@ -70,6 +70,23 @@ class AirportLookupApiTest {
     }
 
     @Test
+    void acceptsALowerCaseIcaoCodeAndAnswersInUpperCase() throws Exception {
+        stubFor(get(urlPathEqualTo("/api/data/airport"))
+                .withQueryParam("ids", equalTo("KJFK"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(fixture("kjfk.json"))));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/kjfk", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JSONAssert.assertEquals("""
+                { "icaoCode": "KJFK" }
+                """, response.getBody(), JSONCompareMode.LENIENT);
+    }
+
+    @Test
     void rejectsAnInvalidIcaoCodeWithoutCallingTheAirportProvider() throws Exception {
         ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJF", String.class);
 
@@ -85,6 +102,42 @@ class AirportLookupApiTest {
                 }
                 """, response.getBody(), JSONCompareMode.STRICT);
         verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void answersNotFoundWhenTheAirportProviderHasNoContent() throws Exception {
+        stubFor(get(urlPathEqualTo("/api/data/airport"))
+                .withQueryParam("ids", equalTo("ZZZZ"))
+                .willReturn(aResponse().withStatus(204)));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/zzzz", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        JSONAssert.assertEquals("""
+                {
+                  "type": "about:blank",
+                  "title": "Not Found",
+                  "status": 404,
+                  "detail": "No Airport was found for ICAO Code ZZZZ.",
+                  "instance": "/api/v1/airports/zzzz"
+                }
+                """, response.getBody(), JSONCompareMode.STRICT);
+    }
+
+    @Test
+    void answersNotFoundWhenTheAirportProviderReturnsAnEmptyArray() {
+        stubFor(get(urlPathEqualTo("/api/data/airport"))
+                .withQueryParam("ids", equalTo("ZZZZ"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("[]")));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/ZZZZ", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
     }
 
     private static String fixture(String name) throws IOException {

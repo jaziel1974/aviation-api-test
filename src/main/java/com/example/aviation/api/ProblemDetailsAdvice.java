@@ -14,4 +14,9 @@ class ProblemDetailsAdvice {
     ProblemDetail invalidIcaoCode(InvalidIcaoCodeException exception) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, exception.getMessage());
     }
+
+    @ExceptionHandler
+    ProblemDetail airportNotFound(AirportNotFoundException exception) {
+        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, exception.getMessage());
+    }
 }
