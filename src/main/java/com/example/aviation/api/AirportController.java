@@ -20,8 +20,9 @@ class AirportController {
 
     @GetMapping("/{icaoCode}")
     AirportResponse lookUp(@PathVariable String icaoCode) {
-        return airportService.lookUp(new IcaoCode(icaoCode))
+        IcaoCode requested = new IcaoCode(icaoCode);
+        return airportService.lookUp(requested)
                 .map(AirportResponse::from)
-                .orElseThrow();
+                .orElseThrow(() -> new AirportNotFoundException(requested));
     }
 }

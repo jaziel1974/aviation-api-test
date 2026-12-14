@@ -30,10 +30,10 @@ class AviationWeatherAirportMapperTest {
     @Test
     void selectsTheItemWhoseIcaoIdMatchesIgnoringCase() {
         List<AviationWeatherAirport> items = List.of(
-                providerAirport("KLGA", "NEW YORK/LAGUARDIA"),
-                providerAirport("KJFK", "NEW YORK/JOHN F KENNEDY INTL"));
+                providerAirport("klga", "NEW YORK/LAGUARDIA"),
+                providerAirport("kjfk", "NEW YORK/JOHN F KENNEDY INTL"));
 
-        Airport airport = mapper.findAirport(new IcaoCode("kjfk"), items).orElseThrow();
+        Airport airport = mapper.findAirport(new IcaoCode("KJFK"), items).orElseThrow();
 
         assertThat(airport.name()).isEqualTo("NEW YORK/JOHN F KENNEDY INTL");
     }

@@ -1,19 +1,27 @@
 package com.example.aviation.api;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpStatus;
@@ -30,15 +38,12 @@ class AirportLookupApiTest {
     @Autowired
     TestRestTemplate http;
 
+    @Value("${wiremock.server.baseUrl}")
+    String wireMockBaseUrl;
+
     @Test
     void returnsTheAirportForAKnownIcaoCode() throws Exception {
-        stubFor(get(urlPathEqualTo("/api/data/airport"))
-                .withQueryParam("ids", equalTo("KJFK"))
-                .withQueryParam("format", equalTo("json"))
-                .willReturn(aResponse()
-                        .withStatus(200)
-                        .withHeader("Content-Type", "application/json")
-                        .withBody(fixture("kjfk.json"))));
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
 
         ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
 
@@ -64,6 +69,124 @@ class AirportLookupApiTest {
                   ]
                 }
                 """, response.getBody(), JSONCompareMode.STRICT);
+    }
+
+    @Test
+    void acceptsALowerCaseIcaoCodeAndAnswersInUpperCase() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/kjfk", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JSONAssert.assertEquals("""
+                { "icaoCode": "KJFK" }
+                """, response.getBody(), JSONCompareMode.LENIENT);
+    }
+
+    @Test
+    void rejectsAnInvalidIcaoCodeWithoutCallingTheAirportProvider() throws Exception {
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJF", String.class);
+
+        Map<String, Object> problem = assertProblemDetails(response, HttpStatus.BAD_REQUEST, "/api/v1/airports/KJF");
+        assertThat(problem.get("detail")).isEqualTo("The ICAO Code must be exactly four letters or digits.");
+        verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void answersNotFoundWhenTheAirportProviderHasNoContent() throws Exception {
+        airportProviderAnswers("ZZZZ", aResponse().withStatus(204));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/zzzz", String.class);
+
+        Map<String, Object> problem = assertProblemDetails(response, HttpStatus.NOT_FOUND, "/api/v1/airports/zzzz");
+        assertThat(problem.get("detail")).isEqualTo("No Airport was found for ICAO Code ZZZZ.");
+    }
+
+    @Test
+    void answersNotFoundWhenTheAirportProviderReturnsAnEmptyArray() throws Exception {
+        airportProviderAnswers("ZZZZ", json("[]"));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/ZZZZ", String.class);
+
+        Map<String, Object> problem = assertProblemDetails(response, HttpStatus.NOT_FOUND, "/api/v1/airports/ZZZZ");
+        assertThat(problem.get("detail")).isEqualTo("No Airport was found for ICAO Code ZZZZ.");
+    }
+
+    @Test
+    void answersNotFoundWhenNoAirportProviderItemMatchesTheIcaoCode() throws Exception {
+        airportProviderAnswers("ZZZZ", json(fixture("kjfk.json")));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/ZZZZ", String.class);
+
+        Map<String, Object> problem = assertProblemDetails(response, HttpStatus.NOT_FOUND, "/api/v1/airports/ZZZZ");
+        assertThat(problem.get("detail")).isEqualTo("No Airport was found for ICAO Code ZZZZ.");
+    }
+
+    @Test
+    void answersAnUnknownPathWithProblemDetails() throws Exception {
+        ResponseEntity<String> response = http.getForEntity("/api/v1/unknown", String.class);
+
+        assertProblemDetails(response, HttpStatus.NOT_FOUND, "/api/v1/unknown");
+    }
+
+    @Test
+    void answersAWrongMethodWithProblemDetails() throws Exception {
+        ResponseEntity<String> response = http.postForEntity("/api/v1/airports/KJFK", null, String.class);
+
+        assertProblemDetails(response, HttpStatus.METHOD_NOT_ALLOWED, "/api/v1/airports/KJFK");
+        verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    /** An Airport item without a name is the only unexpected failure reachable today; #5 turns it into a 502. */
+    @Test
+    void answersAnUnexpectedFailureWithProblemDetailsThatHideTheInternals() throws Exception {
+        airportProviderAnswers("KJFK", json("""
+                [ { "icaoId": "KJFK" } ]
+                """));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.INTERNAL_SERVER_ERROR, "/api/v1/airports/KJFK");
+        assertThat(response.getBody())
+                .doesNotContainIgnoringCase("exception")
+                .doesNotContainIgnoringCase("without name")
+                .doesNotContainIgnoringCase("trace")
+                .doesNotContainIgnoringCase("aviationweather")
+                .doesNotContain(wireMockBaseUrl);
+    }
+
+    /**
+     * Asserts the response is RFC 9457 Problem Details with exactly the agreed members, and nothing else.
+     *
+     * @return the body, for assertions on {@code detail}
+     */
+    private static Map<String, Object> assertProblemDetails(
+            ResponseEntity<String> response, HttpStatus status, String instance) throws Exception {
+        assertThat(response.getStatusCode()).isEqualTo(status);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        Map<String, Object> body = new ObjectMapper().readValue(response.getBody(), new TypeReference<>() {});
+        assertThat(body).containsOnlyKeys("type", "title", "status", "detail", "instance");
+        assertThat(body.get("type")).isEqualTo("about:blank");
+        assertThat(body.get("title")).isEqualTo(status.getReasonPhrase());
+        assertThat(body.get("status")).isEqualTo(status.value());
+        assertThat((String) body.get("detail")).isNotBlank();
+        assertThat(body.get("instance")).isEqualTo(instance);
+        return body;
+    }
+
+    /** The Airport Provider answers a lookup of {@code icaoCode} with {@code response}. */
+    private static void airportProviderAnswers(String icaoCode, ResponseDefinitionBuilder response) {
+        stubFor(get(urlPathEqualTo("/api/data/airport"))
+                .withQueryParam("ids", equalTo(icaoCode))
+                .withQueryParam("format", equalTo("json"))
+                .willReturn(response));
+    }
+
+    private static ResponseDefinitionBuilder json(String body) {
+        return aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody(body);
     }
 
     private static String fixture(String name) throws IOException {
