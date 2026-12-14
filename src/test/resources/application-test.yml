@@ -5,6 +5,11 @@ spring:
       # after its Retry-After: the tests must see each response exactly as a consumer gets it.
       factory: jdk
 
+logging:
+  structured:
+    format:
+      console: "" # plain text, so the build output stays readable; JSON everywhere else
+
 management:
   prometheus:
     metrics:

@@ -5,6 +5,13 @@ spring:
     virtual:
       enabled: true # ADR-0003
 
+logging:
+  structured:
+    format:
+      # JSON, one line per event, in Elastic Common Schema: every MDC entry, such as the requestId of the X-Request-Id
+      # filter, is a top-level field. Override with LOGGING_STRUCTURED_FORMAT_CONSOLE (logstash, gelf).
+      console: ecs
+
 server:
   error: # Boot's fallback /error response, for errors raised outside Spring MVC: never leak internals
     include-stacktrace: never
