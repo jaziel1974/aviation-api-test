@@ -1,0 +1,22 @@
+services:
+  aviation-api:
+    build: .
+    image: aviation-api:local
+    ports:
+      - "8080:8080"
+    # The healthcheck comes from the Dockerfile: it probes /actuator/health/liveness, never /actuator/health (ADR-0005).
+    restart: unless-stopped
+    # Every setting is optional: these examples repeat the defaults from application.yml, where every tunable is listed
+    # with its environment variable. Change a value here to tune the service without rebuilding the image.
+    environment:
+      # Airports found by the Airport Provider stay in the cache for this long (ADR-0002).
+      AVIATION_CACHE_FOUNDTTL: 1h
+      # Served flagged stale when the Airport Provider fails (ADR-0004).
+      AVIATION_CACHE_LASTKNOWNGOODTTL: 24h
+      AVIATION_CACHE_LASTKNOWNGOODMAXIMUMSIZE: 10000
+      # Calls per minute to the Airport Provider, per instance (ADR-0006). With N replicas, set it to 90 / N.
+      RESILIENCE4J_RATELIMITER_INSTANCES_AVIATIONWEATHER_LIMITFORPERIOD: 90
+      # ECS JSON logs by default. Use logstash or gelf, or an empty value for plain text.
+      LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+      # A container-aware heap.
+      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
