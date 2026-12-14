@@ -23,6 +23,9 @@ import org.springframework.web.client.RestClient;
 @Configuration(proxyBeanMethods = false)
 class AirportConfig {
 
+    /** The Resilience4j instance name under {@code resilience4j.*.instances} in application.yml. */
+    private static final String AVIATIONWEATHER = "aviationweather";
+
     @Bean
     AirportProvider airportProvider(
             RestClient.Builder restClientBuilder,
@@ -39,9 +42,9 @@ class AirportConfig {
                 .build();
         return new AviationWeatherAirportProvider(
                 restClient,
-                retryRegistry.retry("aviationweather"),
-                circuitBreakerRegistry.circuitBreaker("aviationweather"),
-                rateLimiterRegistry.rateLimiter("aviationweather"));
+                retryRegistry.retry(AVIATIONWEATHER),
+                circuitBreakerRegistry.circuitBreaker(AVIATIONWEATHER),
+                rateLimiterRegistry.rateLimiter(AVIATIONWEATHER));
     }
 
     /** Found Airports and not-found results share one bounded cache, each kept for its own TTL. */

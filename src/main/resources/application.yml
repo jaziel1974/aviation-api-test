@@ -38,7 +38,10 @@ resilience4j:
         sliding-window-size: 10
         minimum-number-of-calls: 10
         failure-rate-threshold: 50 # percent
-        wait-duration-in-open-state: 30s # sent back as Retry-After, minus the time already waited
+        # Sent back as Retry-After, minus the time already waited. Keep it a fixed duration: the remaining wait is
+        # computed from it and from the circuit's last OPEN transition, so an exponential open-state wait or a circuit
+        # forced open would give a wrong Retry-After.
+        wait-duration-in-open-state: 30s
         permitted-number-of-calls-in-half-open-state: 3
         record-exceptions: # failures (ADR-0006); anything else, including not found, counts as a success
           - org.springframework.web.client.HttpServerErrorException

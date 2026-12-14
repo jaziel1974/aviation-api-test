@@ -11,7 +11,6 @@ import io.github.resilience4j.ratelimiter.RequestNotPermitted;
 import io.github.resilience4j.ratelimiter.internal.AtomicRateLimiter;
 import io.github.resilience4j.retry.Retry;
 import java.io.IOException;
-import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.List;
@@ -145,10 +144,10 @@ public class AviationWeatherAirportProvider implements AirportProvider {
         return Optional.of(Duration.ofSeconds(Long.parseLong(value.trim())));
     }
 
-    /** By the cause, not the message: the JDK HttpClient throws HttpTimeoutException, socket clients a socket one. */
+    /** By the cause, not the message: the JDK HttpClient, which AirportConfig sets, reports a timeout this way. */
     private static boolean isTimeout(Throwable failure) {
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) {
+            if (cause instanceof HttpTimeoutException) {
                 return true;
             }
         }

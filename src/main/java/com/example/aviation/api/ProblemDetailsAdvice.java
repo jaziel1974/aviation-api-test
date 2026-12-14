@@ -21,7 +21,8 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  * advice, which runs first and also matches on causes, an Airport Provider failure caused by a framework exception
  * (such as an unreadable payload) was claimed by it, rethrown, and never reached these handlers.
  *
- * <p>Every {@code detail} is written here for the consumer, never taken from an exception message.
+ * <p>Every {@code detail} of the service's own errors is written here for the consumer, never taken from an
+ * exception message. Framework errors keep Spring's own {@code detail}.
  */
 @RestControllerAdvice
 class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {

@@ -1,10 +1,14 @@
 package com.example.aviation.api;
 
+import static com.example.aviation.api.AirportApiTestSupport.airportLookup;
+import static com.example.aviation.api.AirportApiTestSupport.airportProviderAnswers;
+import static com.example.aviation.api.AirportApiTestSupport.assertProblemDetails;
+import static com.example.aviation.api.AirportApiTestSupport.fixture;
+import static com.example.aviation.api.AirportApiTestSupport.json;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
-import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
@@ -12,18 +16,11 @@ import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
-import com.github.tomakehurst.wiremock.client.MappingBuilder;
-import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.http.Fault;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -383,49 +380,5 @@ class AirportLookupApiTest {
         assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
         assertThat(response.getBody()).doesNotContainIgnoringCase("aviationweather");
         verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
-    }
-
-    /**
-     * Asserts the response is RFC 9457 Problem Details with exactly the agreed members, and nothing else.
-     *
-     * @return the body, for assertions on {@code detail}
-     */
-    private static Map<String, Object> assertProblemDetails(
-            ResponseEntity<String> response, HttpStatus status, String instance) throws Exception {
-        assertThat(response.getStatusCode()).isEqualTo(status);
-        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
-        Map<String, Object> body = new ObjectMapper().readValue(response.getBody(), new TypeReference<>() {});
-        assertThat(body).containsOnlyKeys("type", "title", "status", "detail", "instance");
-        assertThat(body.get("type")).isEqualTo("about:blank");
-        assertThat(body.get("title")).isEqualTo(status.getReasonPhrase());
-        assertThat(body.get("status")).isEqualTo(status.value());
-        assertThat((String) body.get("detail")).isNotBlank();
-        assertThat(body.get("instance")).isEqualTo(instance);
-        return body;
-    }
-
-    /** The Airport Provider answers a lookup of {@code icaoCode} with {@code response}. */
-    private static void airportProviderAnswers(String icaoCode, ResponseDefinitionBuilder response) {
-        stubFor(airportLookup(icaoCode).willReturn(response));
-    }
-
-    /** The Airport Provider request that looks up {@code icaoCode}. */
-    private static MappingBuilder airportLookup(String icaoCode) {
-        return get(urlPathEqualTo("/api/data/airport"))
-                .withQueryParam("ids", equalTo(icaoCode))
-                .withQueryParam("format", equalTo("json"));
-    }
-
-    private static ResponseDefinitionBuilder json(String body) {
-        return aResponse()
-                .withStatus(200)
-                .withHeader("Content-Type", "application/json")
-                .withBody(body);
-    }
-
-    private static String fixture(String name) throws IOException {
-        try (InputStream in = AirportLookupApiTest.class.getResourceAsStream("/provider/aviationweather/" + name)) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        }
     }
 }
