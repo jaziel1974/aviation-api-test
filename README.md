@@ -5,7 +5,7 @@ Airport Provider (today aviationweather.gov) and returns a clean, stable JSON de
 and Runways.
 
 - **One endpoint:** `GET /api/v1/airports/{icaoCode}`. The ICAO Code is case-insensitive.
-- **Errors:** every error is RFC 9457 Problem Details (`application/problem+json`).
+- **Errors:** every error the service handles is RFC 9457 Problem Details (`application/problem+json`).
 - **Resilience:** a cache, a retry, a circuit breaker and a rate limiter protect the Airport Provider. When it fails,
   the service answers with last-known-good data, flagged `X-Data-Stale: true`.
 - **Operations:** health probes, Prometheus metrics, JSON logs with a request ID, and a Swagger UI.
@@ -128,7 +128,8 @@ run in doesn't matter.
 ## Assumptions
 
 - **No matching `icaoId` is not found.** When the Airport Provider returns a non-empty array but no item has the
-  requested ICAO Code, the answer is 404, not 502.
+  requested ICAO Code, the answer is 404, not 502. The exception: when an item has no `icaoId` at all, it might be the
+  requested Airport, so the payload can't be used and the answer is 502.
 - **Not found does not clear the last-known-good store.** A not-found result from the Airport Provider does not remove
   an Airport already in the last-known-good store. If an Airport is withdrawn, it can still be served stale for up to
   24 h by default, but only while the Airport Provider is failing.
@@ -168,15 +169,17 @@ the last-known-good store, flagged stale.
 | [0001](docs/adr/0001-airport-provider-port.md) | Airport data is reached through an `AirportProvider` port | aviationweather.gov may be unstable or replaced: a new Airport Provider is one new adapter, with no change to the API or the domain. |
 | [0002](docs/adr/0002-local-cache-not-redis.md) | A local Caffeine cache, not Redis | Airport data rarely changes; a per-instance cache adds no infrastructure and keeps every replica interchangeable. |
 | [0003](docs/adr/0003-restclient-with-virtual-threads.md) | A blocking `RestClient` on virtual threads, not WebFlux | The same scalability for blocking I/O, with simpler code, stack traces, MDC request IDs and Resilience4j integration. |
-| [0004](docs/adr/0004-stale-on-error-fallback.md) | Serve last-known-good data when the Airport Provider fails | Day-old Airport data is more useful than an error; `X-Data-Stale: true` keeps the degradation visible. |
+| [0004](docs/adr/0004-stale-on-error-fallback.md) | Serve last-known-good data when the Airport Provider fails | Day-old Airport data is more useful than an error; `X-Data-Stale: true` tells the caller the answer is stale. |
 | [0005](docs/adr/0005-provider-health-does-not-affect-readiness.md) | Airport Provider health does not affect readiness | An outage must not pull every replica out of the load balancer while they can still serve cached and stale data. |
 | [0006](docs/adr/0006-proactive-and-reactive-provider-rate-limiting.md) | Proactive and reactive rate limiting, surfaced as 503 | Stay under the Airport Provider's 100 requests per minute; 429 would wrongly tell the caller that *they* exceeded *their* quota. |
 
 ## Error Handling
 
-Every error is RFC 9457 Problem Details (`application/problem+json`) with `type`, `title`, `status`, `detail` and
-`instance`. The `detail` is written for the consumer: it never contains Airport Provider URLs or bodies, exception
-messages or stack traces.
+Every error raised inside Spring MVC is RFC 9457 Problem Details (`application/problem+json`) with `type`, `title`,
+`status`, `detail` and `instance`. The `detail` is written for the consumer: it never contains Airport Provider URLs
+or bodies, exception messages or stack traces. Two kinds of error never reach Spring MVC: a request that Tomcat
+rejects first (such as a malformed URL encoding, `/api/v1/airports/%ZZ`) gets Tomcat's short HTML 400 page, and an
+error raised in a servlet filter gets Spring Boot's JSON error. Neither shows internals.
 
 When the Airport Provider fails, any Airport looked up successfully in the last 24 h (by default) is answered 200 with
 `X-Data-Stale: true`. The 502, 503 and 504 below apply only when nothing is stored
@@ -254,6 +257,30 @@ example, in `docker-compose.yml`: `LOGGING_STRUCTURED_FORMAT_CONSOLE: ""`.
 - **Request IDs are sanitised.** A consumer's well-formed `X-Request-Id` is written to the logs. A malformed one is
   never echoed or logged, so it can't inject log lines.
 - **A non-root container.** The image runs as user `app` (UID 10001) on a JRE-only image.
+
+## Known Limits and Further Work
+
+Accepted for this version:
+
+- **Only `A` and `C` surface codes are mapped** (to `ASPHALT` and `CONCRETE`). Any other code gives `UNKNOWN` and a
+  WARN log line, so the mapping can be extended from real traffic.
+- **A field of the wrong type fails the payload.** For example, `"elev": "N/A"` gives a 502, not a null elevation.
+  A missing optional field, an unknown surface or unreadable dimensions do degrade only that field.
+- **An Airport Provider `Retry-After` in HTTP-date form is not passed on.** Only delta-seconds (the usual form) is
+  read; otherwise the 503 has no `Retry-After`.
+
+Next steps, if the service grows:
+
+- **Request coalescing.** Concurrent lookups of the same uncached ICAO Code each call the Airport Provider. Loading
+  through the cache (one call per key at a time) would remove the duplicates.
+- **An overall deadline per request.** The worst case is about 11 s by default (3 attempts × 3 s read timeout, plus
+  backoff). A time limit around the whole lookup would cap it below the callers' timeouts.
+- **A separate management port.** The actuator shares port 8080 with the API. `MANAGEMENT_SERVER_PORT` moves it to a
+  port that only the platform can reach (the Dockerfile's healthcheck URL would then change with it).
+- **A shared rate limiter and cache** (Redis) once the replica count makes per-instance limits impractical
+  (ADR-0002, ADR-0006).
+- **Quota draining.** A client can spend the Airport Provider budget with many valid but unknown ICAO Codes. The API
+  gateway's per-client rate limiting is the protection.
 
 ## AI Usage
 

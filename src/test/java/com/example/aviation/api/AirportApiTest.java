@@ -54,7 +54,8 @@ import org.wiremock.spring.WireMockConfigurationCustomizer;
 
         @Override
         public void beforeEach(ExtensionContext context) {
-            ApplicationContext spring = SpringExtension.getApplicationContext(context);            spring.getBeanProvider(Cache.class).forEach(Cache::invalidateAll);
+            ApplicationContext spring = SpringExtension.getApplicationContext(context);
+            spring.getBeanProvider(Cache.class).forEach(Cache::invalidateAll);
             spring.getBean(CircuitBreakerRegistry.class).getAllCircuitBreakers().forEach(CircuitBreaker::reset);
         }
     }
