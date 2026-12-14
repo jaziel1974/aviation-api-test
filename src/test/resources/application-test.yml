@@ -1,4 +1,29 @@
+spring:
+  http:
+    client:
+      # TestRestTemplate would otherwise pick Apache HttpClient (brought in by WireMock), which retries a 503 by itself
+      # after its Retry-After: the tests must see each response exactly as a consumer gets it.
+      factory: jdk
+
 aviation:
   provider:
     aviationweather:
       base-url: ${wiremock.server.baseUrl}
+      read-timeout: 300ms
+
+resilience4j:
+  ratelimiter:
+    instances:
+      aviationweather:
+        limit-for-period: 1000 # every test shares the context: never refuse a call by accident
+  circuitbreaker:
+    instances:
+      aviationweather:
+        # Above retry's 3 attempts, so one lookup that fails every attempt never opens the circuit by itself.
+        sliding-window-size: 4
+        minimum-number-of-calls: 4
+        wait-duration-in-open-state: 10s
+  retry:
+    instances:
+      aviationweather:
+        wait-duration: 10ms

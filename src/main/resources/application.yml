@@ -4,9 +4,6 @@ spring:
   threads:
     virtual:
       enabled: true # ADR-0003
-  mvc:
-    problemdetails:
-      enabled: true # framework errors (unknown path, wrong method, ...) as RFC 9457 Problem Details
 
 server:
   error: # Boot's fallback /error response, for errors raised outside Spring MVC: never leak internals
@@ -19,6 +16,10 @@ aviation:
     aviationweather:
       # Override with AVIATION_PROVIDER_AVIATIONWEATHER_BASEURL
       base-url: https://aviationweather.gov
+      # Per attempt. Override with AVIATION_PROVIDER_AVIATIONWEATHER_CONNECTTIMEOUT
+      connect-timeout: 2s
+      # Per attempt. Override with AVIATION_PROVIDER_AVIATIONWEATHER_READTIMEOUT
+      read-timeout: 3s
   cache: # ADR-0002
     # Override with AVIATION_CACHE_FOUNDTTL
     found-ttl: 1h
@@ -26,3 +27,43 @@ aviation:
     not-found-ttl: 5m
     # Override with AVIATION_CACHE_MAXIMUMSIZE
     maximum-size: 10000
+
+# Resilience towards the Airport Provider. Instance names are lower case without separators, so environment overrides
+# such as RESILIENCE4J_RETRY_INSTANCES_AVIATIONWEATHER_MAXATTEMPTS bind to the same instance.
+resilience4j:
+  circuitbreaker:
+    instances:
+      aviationweather:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50 # percent
+        # Sent back as Retry-After, minus the time already waited. Keep it a fixed duration: the remaining wait is
+        # computed from it and from the circuit's last OPEN transition, so an exponential open-state wait or a circuit
+        # forced open would give a wrong Retry-After.
+        wait-duration-in-open-state: 30s
+        permitted-number-of-calls-in-half-open-state: 3
+        record-exceptions: # failures (ADR-0006); anything else, including not found, counts as a success
+          - org.springframework.web.client.HttpServerErrorException
+          - org.springframework.web.client.ResourceAccessException
+          - org.springframework.web.client.HttpClientErrorException$TooManyRequests
+        ignore-exceptions: # a limiter refusal never reached the provider: neither a failure nor a success
+          - io.github.resilience4j.ratelimiter.RequestNotPermitted
+  ratelimiter:
+    instances:
+      aviationweather: # ADR-0006: below the provider's 100/min, per instance
+        limit-for-period: 90
+        limit-refresh-period: 1m # its remaining part is sent back as Retry-After
+        timeout-duration: 0s # refuse at once rather than wait for a permission
+  retry:
+    instances:
+      aviationweather:
+        max-attempts: 3 # in total, the first attempt included
+        wait-duration: 500ms
+        enable-exponential-backoff: true
+        exponential-backoff-multiplier: 2
+        enable-randomized-wait: true # jitter on top of the exponential backoff
+        randomized-wait-factor: 0.5
+        retry-exceptions: # only these are retried; any other failure (4xx, 429, ...) is answered at once
+          - org.springframework.web.client.HttpServerErrorException
+          - org.springframework.web.client.ResourceAccessException

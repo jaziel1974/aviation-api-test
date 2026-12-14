@@ -1,23 +1,26 @@
 package com.example.aviation.api;
 
+import static com.example.aviation.api.AirportApiTestSupport.airportLookup;
+import static com.example.aviation.api.AirportApiTestSupport.airportProviderAnswers;
+import static com.example.aviation.api.AirportApiTestSupport.assertProblemDetails;
+import static com.example.aviation.api.AirportApiTestSupport.fixture;
+import static com.example.aviation.api.AirportApiTestSupport.json;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
-import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
+import static com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
-import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
-import java.io.IOException;
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import com.github.tomakehurst.wiremock.http.Fault;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,12 +35,26 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
+import org.wiremock.spring.ConfigureWireMock;
 import org.wiremock.spring.EnableWireMock;
+import org.wiremock.spring.WireMockConfigurationCustomizer;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
-@EnableWireMock
+@EnableWireMock(@ConfigureWireMock(configurationCustomizers = AirportLookupApiTest.Http1Only.class))
 class AirportLookupApiTest {
+
+    /**
+     * The JDK HttpClient asks plain-HTTP servers for an HTTP/2 upgrade. WireMock cannot inject connection faults on an
+     * HTTP/2 connection and answers 500 instead, so it speaks HTTP/1.1 only.
+     */
+    public static class Http1Only implements WireMockConfigurationCustomizer {
+
+        @Override
+        public void customize(WireMockConfiguration configuration, ConfigureWireMock options) {
+            configuration.http2PlainDisabled(true);
+        }
+    }
 
     @Autowired
     TestRestTemplate http;
@@ -48,10 +65,17 @@ class AirportLookupApiTest {
     @Autowired
     List<Cache<?, ?>> caches;
 
-    /** The Spring context, and so every cache, is shared by every test: start each one cold. WireMock resets itself. */
+    @Autowired
+    CircuitBreakerRegistry circuitBreakers;
+
+    /**
+     * The Spring context, and so every cache and circuit breaker, is shared by every test: start each one cold, with
+     * the circuit closed. WireMock resets itself.
+     */
     @BeforeEach
-    void startWithEmptyCaches() {
+    void startWithEmptyCachesAndClosedCircuits() {
         caches.forEach(Cache::invalidateAll);
+        circuitBreakers.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
     }
 
     @Test
@@ -176,16 +200,17 @@ class AirportLookupApiTest {
         verify(0, anyRequestedFor(anyUrl()));
     }
 
-    /** An Airport item without a name is the only unexpected failure reachable today; #5 turns it into a 502. */
     @Test
-    void answersAnUnexpectedFailureWithProblemDetailsThatHideTheInternals() throws Exception {
+    void answersBadGatewayThatHidesTheInternalsWhenTheAirportProviderItemHasNoName() throws Exception {
         airportProviderAnswers("KJFK", json("""
                 [ { "icaoId": "KJFK" } ]
                 """));
 
         ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
 
-        assertProblemDetails(response, HttpStatus.INTERNAL_SERVER_ERROR, "/api/v1/airports/KJFK");
+        Map<String, Object> problem = assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        assertThat(problem.get("detail"))
+                .isEqualTo("The Airport Provider returned a response that could not be used. Try again later.");
         assertThat(response.getBody())
                 .doesNotContainIgnoringCase("exception")
                 .doesNotContainIgnoringCase("without name")
@@ -194,43 +219,166 @@ class AirportLookupApiTest {
                 .doesNotContain(wireMockBaseUrl);
     }
 
+    @Test
+    void answersBadGatewayWithoutRetryingWhenTheAirportProviderPayloadIsUnreadable() throws Exception {
+        airportProviderAnswers("KJFK", json("[ { \"icaoId\": \"KJFK\", "));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        assertThat(response.getBody()).doesNotContainIgnoringCase("json").doesNotContainIgnoringCase("exception");
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
+    void answersBadGatewayWhenAnAirportProviderItemHasNoIcaoCode() throws Exception {
+        airportProviderAnswers("KJFK", json("""
+                [ { "name": "NEW YORK/JOHN F KENNEDY INTL" } ]
+                """));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+    }
+
+    @Test
+    void retriesTransientAirportProviderFailuresInvisiblyToTheConsumer() throws Exception {
+        stubFor(airportLookup("KJFK").inScenario("transient failure").whenScenarioStateIs(STARTED)
+                .willReturn(aResponse().withStatus(500)).willSetStateTo("failed once"));
+        stubFor(airportLookup("KJFK").inScenario("transient failure").whenScenarioStateIs("failed once")
+                .willReturn(aResponse().withStatus(503)).willSetStateTo("failed twice"));
+        stubFor(airportLookup("KJFK").inScenario("transient failure").whenScenarioStateIs("failed twice")
+                .willReturn(json(fixture("kjfk.json"))));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JSONAssert.assertEquals("""
+                { "icaoCode": "KJFK", "name": "NEW YORK/JOHN F KENNEDY INTL" }
+                """, response.getBody(), JSONCompareMode.LENIENT);
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /** The test profile's read timeout is far below the Airport Provider's delay. */
+    @Test
+    void answersGatewayTimeoutAfterThreeAttemptsWhenTheAirportProviderIsTooSlow() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")).withFixedDelay(1_000));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        Map<String, Object> problem =
+                assertProblemDetails(response, HttpStatus.GATEWAY_TIMEOUT, "/api/v1/airports/KJFK");
+        assertThat(problem.get("detail")).isEqualTo("The Airport Provider did not answer in time. Try again later.");
+        assertThat(response.getBody()).doesNotContainIgnoringCase("timed out").doesNotContain(wireMockBaseUrl);
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
     /**
-     * Asserts the response is RFC 9457 Problem Details with exactly the agreed members, and nothing else.
-     *
-     * @return the body, for assertions on {@code detail}
+     * Garbage instead of an HTTP response, then a closed connection. Not a plain connection reset: the JDK HttpClient
+     * re-sends a GET by itself once when a connection drops before any response byte, which would double the count.
      */
-    private static Map<String, Object> assertProblemDetails(
-            ResponseEntity<String> response, HttpStatus status, String instance) throws Exception {
-        assertThat(response.getStatusCode()).isEqualTo(status);
-        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
-        Map<String, Object> body = new ObjectMapper().readValue(response.getBody(), new TypeReference<>() {});
-        assertThat(body).containsOnlyKeys("type", "title", "status", "detail", "instance");
-        assertThat(body.get("type")).isEqualTo("about:blank");
-        assertThat(body.get("title")).isEqualTo(status.getReasonPhrase());
-        assertThat(body.get("status")).isEqualTo(status.value());
-        assertThat((String) body.get("detail")).isNotBlank();
-        assertThat(body.get("instance")).isEqualTo(instance);
-        return body;
+    @Test
+    void answersBadGatewayAfterThreeAttemptsWhenTheAirportProviderConnectionKeepsFailing() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withFault(Fault.RANDOM_DATA_THEN_CLOSE));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        assertThat(response.getBody()).doesNotContainIgnoringCase("exception").doesNotContain(wireMockBaseUrl);
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 
-    /** The Airport Provider answers a lookup of {@code icaoCode} with {@code response}. */
-    private static void airportProviderAnswers(String icaoCode, ResponseDefinitionBuilder response) {
-        stubFor(get(urlPathEqualTo("/api/data/airport"))
-                .withQueryParam("ids", equalTo(icaoCode))
-                .withQueryParam("format", equalTo("json"))
-                .willReturn(response));
+    @Test
+    void passesOnTheAirportProvidersRetryAfterWithoutRetryingWhenItsQuotaIsExhausted() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(429).withHeader("Retry-After", "30"));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        Map<String, Object> problem =
+                assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/KJFK");
+        assertThat(problem.get("detail")).isEqualTo("The Airport Provider is unavailable. Try again later.");
+        assertThat(response.getHeaders().get("Retry-After")).containsExactly("30");
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 
-    private static ResponseDefinitionBuilder json(String body) {
-        return aResponse()
-                .withStatus(200)
-                .withHeader("Content-Type", "application/json")
-                .withBody(body);
+    @Test
+    void sendsNoRetryAfterWhenTheAirportProviderGaveNoneWithItsExhaustedQuota() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(429));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/KJFK");
+        assertThat(response.getHeaders().containsKey("Retry-After")).isFalse();
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 
-    private static String fixture(String name) throws IOException {
-        try (InputStream in = AirportLookupApiTest.class.getResourceAsStream("/provider/aviationweather/" + name)) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    /**
+     * The test profile opens the circuit after 4 calls, all failed, and keeps it open for 10 s: the first lookup fails
+     * 3 times, the second fails once more and opens it.
+     */
+    @Test
+    void stopsAskingTheFailingAirportProviderAndSaysWhenToRetry() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(503));
+        airportProviderAnswers("SBGR", aResponse().withStatus(204));
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/SBGR", String.class);
+
+        Map<String, Object> problem =
+                assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/SBGR");
+        assertThat(problem.get("detail")).isEqualTo("The Airport Provider is unavailable. Try again later.");
+        assertThat(response.getHeaders().get("Retry-After"))
+                .singleElement()
+                .satisfies(retryAfter -> assertThat(Integer.parseInt(retryAfter)).isBetween(1, 10));
+        verify(0, getRequestedFor(urlPathEqualTo("/api/data/airport")).withQueryParam("ids", equalTo("SBGR")));
+    }
+
+    /** A 429 is never retried, so 4 lookups are the 4 failed calls that open the circuit in the test profile. */
+    @Test
+    void stopsAskingTheAirportProviderOnceItKeepsReportingItsQuotaExhausted() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(429));
+        for (int lookup = 0; lookup < 4; lookup++) {
+            http.getForEntity("/api/v1/airports/KJFK", String.class);
         }
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/KJFK");
+        assertThat(response.getHeaders().containsKey("Retry-After")).isTrue();
+        verify(4, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /** The headers come at once, but the body takes far longer than the test profile's read timeout. */
+    @Test
+    void answersGatewayTimeoutAfterThreeAttemptsWhenTheAirportProviderKeepsStallingItsAnswer() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")).withChunkedDribbleDelay(5, 1_500));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.GATEWAY_TIMEOUT, "/api/v1/airports/KJFK");
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /** The headers say 200, then the body breaks off: an I/O error, retried like any other. */
+    @Test
+    void answersBadGatewayAfterThreeAttemptsWhenTheAirportProviderKeepsBreakingOffItsAnswer() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withFault(Fault.MALFORMED_RESPONSE_CHUNK));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
+    void answersBadGatewayAfterThreeAttemptsWhenTheAirportProviderKeepsFailing() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(503).withBody("aviationweather is down"));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        assertThat(response.getBody()).doesNotContainIgnoringCase("aviationweather");
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 }
