@@ -59,8 +59,25 @@ class AirportConfig {
         return CaffeineCacheMetrics.monitor(meterRegistry, cache, "airports");
     }
 
+    /**
+     * Every Airport the Airport Provider found, answered flagged stale only when the Airport Provider fails
+     * (ADR-0004). Its type differs from the cache's, so each one can be injected by type.
+     */
     @Bean
-    AirportService airportService(AirportProvider airportProvider, Cache<IcaoCode, Optional<Airport>> airportCache) {
-        return new AirportService(airportProvider, airportCache);
+    Cache<IcaoCode, Airport> lastKnownGoodStore(AirportCacheProperties properties, MeterRegistry meterRegistry) {
+        Cache<IcaoCode, Airport> store = Caffeine.newBuilder()
+                .maximumSize(properties.lastKnownGoodMaximumSize())
+                .expireAfterWrite(properties.lastKnownGoodTtl())
+                .recordStats()
+                .build();
+        return CaffeineCacheMetrics.monitor(meterRegistry, store, "airports-last-known-good");
+    }
+
+    @Bean
+    AirportService airportService(
+            AirportProvider airportProvider,
+            Cache<IcaoCode, Optional<Airport>> airportCache,
+            Cache<IcaoCode, Airport> lastKnownGoodStore) {
+        return new AirportService(airportProvider, airportCache, lastKnownGoodStore);
     }
 }

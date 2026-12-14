@@ -27,6 +27,10 @@ aviation:
     not-found-ttl: 5m
     # Override with AVIATION_CACHE_MAXIMUMSIZE
     maximum-size: 10000
+    # Served flagged stale when the Airport Provider fails (ADR-0004). Override with AVIATION_CACHE_LASTKNOWNGOODTTL
+    last-known-good-ttl: 24h
+    # Override with AVIATION_CACHE_LASTKNOWNGOODMAXIMUMSIZE
+    last-known-good-maximum-size: 10000
 
 # Resilience towards the Airport Provider. Instance names are lower case without separators, so environment overrides
 # such as RESILIENCE4J_RETRY_INSTANCES_AVIATIONWEATHER_MAXATTEMPTS bind to the same instance.

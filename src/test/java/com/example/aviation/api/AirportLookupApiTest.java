@@ -16,6 +16,8 @@ import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.aviation.domain.Airport;
+import com.example.aviation.domain.IcaoCode;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.http.Fault;
@@ -23,6 +25,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
@@ -68,6 +71,10 @@ class AirportLookupApiTest {
     @Autowired
     CircuitBreakerRegistry circuitBreakers;
 
+    /** The primary cache: emptied by a test to make an Airport's fresh entry expire before its TTL. */
+    @Autowired
+    Cache<IcaoCode, Optional<Airport>> airportCache;
+
     /**
      * The Spring context, and so every cache and circuit breaker, is shared by every test: start each one cold, with
      * the circuit closed. WireMock resets itself.
@@ -86,6 +93,7 @@ class AirportLookupApiTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(response.getHeaders().containsKey("X-Data-Stale")).isFalse();
         JSONAssert.assertEquals("""
                 {
                   "icaoCode": "KJFK",
@@ -129,6 +137,7 @@ class AirportLookupApiTest {
 
         assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(second.getHeaders().containsKey("X-Data-Stale")).isFalse();
         JSONAssert.assertEquals(first.getBody(), second.getBody(), JSONCompareMode.STRICT);
         verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
@@ -380,5 +389,74 @@ class AirportLookupApiTest {
         assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
         assertThat(response.getBody()).doesNotContainIgnoringCase("aviationweather");
         verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
+    void answersWithTheLastKnownGoodAirportFlaggedStaleWhenTheAirportProviderKeepsFailing() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        ResponseEntity<String> fresh = http.getForEntity("/api/v1/airports/KJFK", String.class);
+        airportCache.invalidate(new IcaoCode("KJFK"));
+        airportProviderAnswers("KJFK", aResponse().withStatus(503));
+
+        ResponseEntity<String> stale = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(stale.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(stale.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(stale.getHeaders().get("X-Data-Stale")).containsExactly("true");
+        assertThat(stale.getHeaders().containsKey("Retry-After")).isFalse();
+        assertThat(stale.getBody()).isEqualTo(fresh.getBody());
+        verify(1 + 3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /** The test profile's read timeout is far below the Airport Provider's delay. */
+    @Test
+    void answersWithTheLastKnownGoodAirportFlaggedStaleWhenTheAirportProviderKeepsTimingOut() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        ResponseEntity<String> fresh = http.getForEntity("/api/v1/airports/KJFK", String.class);
+        airportCache.invalidate(new IcaoCode("KJFK"));
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")).withFixedDelay(1_000));
+
+        ResponseEntity<String> stale = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(stale.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(stale.getHeaders().get("X-Data-Stale")).containsExactly("true");
+        assertThat(stale.getBody()).isEqualTo(fresh.getBody());
+        verify(1 + 3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /**
+     * KJFK's success and SBGR's 3 failed attempts fill the test profile's window of 4 calls, 75 % failed, which opens
+     * the circuit: the Airport Provider is not asked for KJFK again.
+     */
+    @Test
+    void answersWithTheLastKnownGoodAirportFlaggedStaleWhileTheCircuitIsOpen() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        airportProviderAnswers("SBGR", aResponse().withStatus(503));
+        ResponseEntity<String> fresh = http.getForEntity("/api/v1/airports/KJFK", String.class);
+        airportCache.invalidate(new IcaoCode("KJFK"));
+        http.getForEntity("/api/v1/airports/SBGR", String.class);
+
+        ResponseEntity<String> stale = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(stale.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(stale.getHeaders().get("X-Data-Stale")).containsExactly("true");
+        assertThat(stale.getHeaders().containsKey("Retry-After")).isFalse();
+        assertThat(stale.getBody()).isEqualTo(fresh.getBody());
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")).withQueryParam("ids", equalTo("KJFK")));
+    }
+
+    /** A stale answer is never cached: a cached one would be answered as fresh, without the header, for an hour. */
+    @Test
+    void keepsFlaggingTheLastKnownGoodAirportStaleForAsLongAsTheAirportProviderFails() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+        airportCache.invalidate(new IcaoCode("KJFK"));
+        airportProviderAnswers("KJFK", aResponse().withStatus(503));
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        ResponseEntity<String> again = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(again.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(again.getHeaders().get("X-Data-Stale")).containsExactly("true");
     }
 }
