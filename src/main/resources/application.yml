@@ -19,6 +19,10 @@ aviation:
     aviationweather:
       # Override with AVIATION_PROVIDER_AVIATIONWEATHER_BASEURL
       base-url: https://aviationweather.gov
+      # Per attempt. Override with AVIATION_PROVIDER_AVIATIONWEATHER_CONNECTTIMEOUT
+      connect-timeout: 2s
+      # Per attempt. Override with AVIATION_PROVIDER_AVIATIONWEATHER_READTIMEOUT
+      read-timeout: 3s
   cache: # ADR-0002
     # Override with AVIATION_CACHE_FOUNDTTL
     found-ttl: 1h

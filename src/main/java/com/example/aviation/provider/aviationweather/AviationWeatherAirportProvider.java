@@ -5,10 +5,13 @@ import com.example.aviation.domain.AirportProvider;
 import com.example.aviation.domain.AirportProviderException;
 import com.example.aviation.domain.IcaoCode;
 import io.github.resilience4j.retry.Retry;
+import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.web.client.HttpServerErrorException;
+import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
 /**
@@ -51,6 +54,21 @@ public class AviationWeatherAirportProvider implements AirportProvider {
                     .body(AIRPORTS));
         } catch (HttpServerErrorException e) {
             throw new AirportProviderException.BadResponse("aviationweather.gov kept answering " + e.getStatusCode(), e);
+        } catch (ResourceAccessException e) {
+            if (isTimeout(e)) {
+                throw new AirportProviderException.Timeout("aviationweather.gov kept timing out", e);
+            }
+            throw new AirportProviderException.BadResponse("aviationweather.gov kept failing with an I/O error", e);
         }
+    }
+
+    /** By the cause, not the message: the JDK HttpClient throws HttpTimeoutException, socket clients a socket one. */
+    private static boolean isTimeout(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof HttpTimeoutException || cause instanceof SocketTimeoutException) {
+                return true;
+            }
+        }
+        return false;
     }
 }

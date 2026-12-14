@@ -39,6 +39,13 @@ class ProblemDetailsAdvice {
                 HttpStatus.BAD_GATEWAY, "The Airport Provider returned a response that could not be used. Try again later.");
     }
 
+    @ExceptionHandler
+    ProblemDetail airportProviderTimeout(AirportProviderException.Timeout exception) {
+        log.warn("The Airport Provider did not answer in time", exception);
+        return ProblemDetail.forStatusAndDetail(
+                HttpStatus.GATEWAY_TIMEOUT, "The Airport Provider did not answer in time. Try again later.");
+    }
+
     /** Anything else: logged in full here, never described in the response. */
     @ExceptionHandler
     ProblemDetail unexpected(Exception exception) {

@@ -17,6 +17,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.tomakehurst.wiremock.client.MappingBuilder;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import com.github.tomakehurst.wiremock.http.Fault;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -34,12 +36,26 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
+import org.wiremock.spring.ConfigureWireMock;
 import org.wiremock.spring.EnableWireMock;
+import org.wiremock.spring.WireMockConfigurationCustomizer;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
-@EnableWireMock
+@EnableWireMock(@ConfigureWireMock(configurationCustomizers = AirportLookupApiTest.Http1Only.class))
 class AirportLookupApiTest {
+
+    /**
+     * The JDK HttpClient asks plain-HTTP servers for an HTTP/2 upgrade. WireMock cannot inject connection faults on an
+     * HTTP/2 connection and answers 500 instead, so it speaks HTTP/1.1 only.
+     */
+    public static class Http1Only implements WireMockConfigurationCustomizer {
+
+        @Override
+        public void customize(WireMockConfiguration configuration, ConfigureWireMock options) {
+            configuration.http2PlainDisabled(true);
+        }
+    }
 
     @Autowired
     TestRestTemplate http;
@@ -223,6 +239,35 @@ class AirportLookupApiTest {
         JSONAssert.assertEquals("""
                 { "icaoCode": "KJFK", "name": "NEW YORK/JOHN F KENNEDY INTL" }
                 """, response.getBody(), JSONCompareMode.LENIENT);
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /** The test profile's read timeout is far below the Airport Provider's delay. */
+    @Test
+    void answersGatewayTimeoutAfterThreeAttemptsWhenTheAirportProviderIsTooSlow() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")).withFixedDelay(1_000));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        Map<String, Object> problem =
+                assertProblemDetails(response, HttpStatus.GATEWAY_TIMEOUT, "/api/v1/airports/KJFK");
+        assertThat(problem.get("detail")).isEqualTo("The Airport Provider did not answer in time. Try again later.");
+        assertThat(response.getBody()).doesNotContainIgnoringCase("timed out").doesNotContain(wireMockBaseUrl);
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /**
+     * Garbage instead of an HTTP response, then a closed connection. Not a plain connection reset: the JDK HttpClient
+     * re-sends a GET by itself once when a connection drops before any response byte, which would double the count.
+     */
+    @Test
+    void answersBadGatewayAfterThreeAttemptsWhenTheAirportProviderConnectionKeepsFailing() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withFault(Fault.RANDOM_DATA_THEN_CLOSE));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        assertThat(response.getBody()).doesNotContainIgnoringCase("exception").doesNotContain(wireMockBaseUrl);
         verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 

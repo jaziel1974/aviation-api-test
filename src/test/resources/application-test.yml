@@ -2,6 +2,7 @@ aviation:
   provider:
     aviationweather:
       base-url: ${wiremock.server.baseUrl}
+      read-timeout: 300ms
 
 resilience4j:
   retry:

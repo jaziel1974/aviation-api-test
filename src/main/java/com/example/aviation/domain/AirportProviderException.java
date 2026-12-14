@@ -12,7 +12,18 @@ public abstract sealed class AirportProviderException extends RuntimeException {
         super(message, cause);
     }
 
-    /** The Airport Provider answered, but the answer could not be used: a 5xx after retries or an invalid payload. */
+    /** The Airport Provider kept answering too slowly: a timeout on every attempt. */
+    public static final class Timeout extends AirportProviderException {
+
+        public Timeout(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
+    /**
+     * No usable answer came from the Airport Provider: a 5xx or an I/O error other than a timeout after retries, or
+     * an invalid payload.
+     */
     public static final class BadResponse extends AirportProviderException {
 
         public BadResponse(String message, Throwable cause) {
