@@ -3,6 +3,8 @@ package com.example.aviation.api;
 import com.example.aviation.domain.AirportLookup;
 import com.example.aviation.domain.AirportService;
 import com.example.aviation.domain.IcaoCode;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,9 +20,13 @@ class AirportController {
     static final String DATA_STALE_HEADER = "X-Data-Stale";
 
     private final AirportService airportService;
+    private final Counter servedStale;
 
-    AirportController(AirportService airportService) {
+    AirportController(AirportService airportService, MeterRegistry meterRegistry) {
         this.airportService = airportService;
+        this.servedStale = Counter.builder("airports.served.stale")
+                .description("Airport responses served from the last-known-good store, flagged X-Data-Stale")
+                .register(meterRegistry);
     }
 
     @GetMapping("/{icaoCode}")
@@ -35,6 +41,7 @@ class AirportController {
         ResponseEntity.BodyBuilder response = ResponseEntity.ok();
         if (lookup.stale()) {
             response.header(DATA_STALE_HEADER, "true");
+            servedStale.increment();
         }
         return response.body(AirportResponse.from(lookup.airport()));
     }

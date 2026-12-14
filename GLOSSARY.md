@@ -31,3 +31,11 @@ _Avoid_: runway id, runway number
 **Airport Provider**:
 An external source of Airport data. The service depends on the concept, not on any specific provider; aviationweather.gov is the first one.
 _Avoid_: upstream, data source, vendor, backend
+
+**Last-known-good store**:
+Every Airport the Airport Provider found in the last 24 h, kept apart from the cache and read only when the Airport Provider fails.
+_Avoid_: fallback cache, backup cache, stale cache
+
+**Stale**:
+Said of an Airport answered from the Last-known-good store because the Airport Provider failed; the response carries `X-Data-Stale: true`. Its opposite, fresh, means answered by the Airport Provider or from the cache.
+_Avoid_: cached, outdated, degraded
