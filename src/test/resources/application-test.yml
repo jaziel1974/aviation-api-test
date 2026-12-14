@@ -5,6 +5,14 @@ spring:
       # after its Retry-After: the tests must see each response exactly as a consumer gets it.
       factory: jdk
 
+management:
+  prometheus:
+    metrics:
+      export:
+        # @SpringBootTest switches every metrics export off unless a test is marked @AutoConfigureObservability, which
+        # would give that test class a Spring context of its own: switched back on here, for every test.
+        enabled: true
+
 aviation:
   provider:
     aviationweather:

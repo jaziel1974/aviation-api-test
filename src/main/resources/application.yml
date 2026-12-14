@@ -11,6 +11,14 @@ server:
     include-message: never
     include-exception: false
 
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus # nothing else: the actuator surface is minimal
+      discovery:
+        enabled: false # no /actuator page of links either
+
 aviation:
   provider:
     aviationweather:
