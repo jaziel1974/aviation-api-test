@@ -18,6 +18,16 @@ management:
         include: health, info, prometheus # nothing else: the actuator surface is minimal
       discovery:
         enabled: false # no /actuator page of links either
+  endpoint:
+    health:
+      show-details: always # the circuit breaker's state and failure rate; nothing secret
+      probes:
+        # /actuator/health/liveness and /readiness everywhere, not only on Kubernetes. Neither group includes the
+        # circuit breaker (ADR-0005).
+        enabled: true
+  health:
+    circuitbreakers:
+      enabled: true # with register-health-indicator on the instance below
 
 aviation:
   provider:
@@ -46,6 +56,10 @@ resilience4j:
   circuitbreaker:
     instances:
       aviationweather:
+        # Shown in /actuator/health, never in the liveness and readiness groups (ADR-0005). OPEN turns the overall
+        # health DOWN (503), so Airport Provider trouble shows at a glance: probe the groups, never /actuator/health.
+        register-health-indicator: true
+        allow-health-indicator-to-fail: true
         sliding-window-type: COUNT_BASED
         sliding-window-size: 10
         minimum-number-of-calls: 10
