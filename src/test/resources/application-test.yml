@@ -2,3 +2,9 @@ aviation:
   provider:
     aviationweather:
       base-url: ${wiremock.server.baseUrl}
+
+resilience4j:
+  retry:
+    instances:
+      aviationweather:
+        wait-duration: 10ms

@@ -9,11 +9,13 @@ import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
+import static com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
+import com.github.tomakehurst.wiremock.client.MappingBuilder;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import java.io.IOException;
 import java.io.InputStream;
@@ -206,6 +208,35 @@ class AirportLookupApiTest {
         assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
     }
 
+    @Test
+    void retriesTransientAirportProviderFailuresInvisiblyToTheConsumer() throws Exception {
+        stubFor(airportLookup("KJFK").inScenario("transient failure").whenScenarioStateIs(STARTED)
+                .willReturn(aResponse().withStatus(500)).willSetStateTo("failed once"));
+        stubFor(airportLookup("KJFK").inScenario("transient failure").whenScenarioStateIs("failed once")
+                .willReturn(aResponse().withStatus(503)).willSetStateTo("failed twice"));
+        stubFor(airportLookup("KJFK").inScenario("transient failure").whenScenarioStateIs("failed twice")
+                .willReturn(json(fixture("kjfk.json"))));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JSONAssert.assertEquals("""
+                { "icaoCode": "KJFK", "name": "NEW YORK/JOHN F KENNEDY INTL" }
+                """, response.getBody(), JSONCompareMode.LENIENT);
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
+    void answersBadGatewayAfterThreeAttemptsWhenTheAirportProviderKeepsFailing() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(503).withBody("aviationweather is down"));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        assertThat(response.getBody()).doesNotContainIgnoringCase("aviationweather");
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
     /**
      * Asserts the response is RFC 9457 Problem Details with exactly the agreed members, and nothing else.
      *
@@ -227,10 +258,14 @@ class AirportLookupApiTest {
 
     /** The Airport Provider answers a lookup of {@code icaoCode} with {@code response}. */
     private static void airportProviderAnswers(String icaoCode, ResponseDefinitionBuilder response) {
-        stubFor(get(urlPathEqualTo("/api/data/airport"))
+        stubFor(airportLookup(icaoCode).willReturn(response));
+    }
+
+    /** The Airport Provider request that looks up {@code icaoCode}. */
+    private static MappingBuilder airportLookup(String icaoCode) {
+        return get(urlPathEqualTo("/api/data/airport"))
                 .withQueryParam("ids", equalTo(icaoCode))
-                .withQueryParam("format", equalTo("json"))
-                .willReturn(response));
+                .withQueryParam("format", equalTo("json"));
     }
 
     private static ResponseDefinitionBuilder json(String body) {

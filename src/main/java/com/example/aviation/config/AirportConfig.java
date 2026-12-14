@@ -8,9 +8,11 @@ import com.example.aviation.provider.aviationweather.AviationWeatherAirportProvi
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
+import io.github.resilience4j.retry.RetryRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.binder.cache.CaffeineCacheMetrics;
 import java.util.Optional;
+import org.springframework.boot.http.client.ClientHttpRequestFactoryBuilder;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.web.client.RestClient;
@@ -19,8 +21,15 @@ import org.springframework.web.client.RestClient;
 class AirportConfig {
 
     @Bean
-    AirportProvider airportProvider(RestClient.Builder restClientBuilder, AviationWeatherProperties properties) {
-        return new AviationWeatherAirportProvider(restClientBuilder.baseUrl(properties.baseUrl()).build());
+    AirportProvider airportProvider(
+            RestClient.Builder restClientBuilder, AviationWeatherProperties properties, RetryRegistry retryRegistry) {
+        // The JDK HttpClient, whatever else is on the classpath: Apache HttpClient (brought in by WireMock in tests)
+        // would re-send a 429 or 503 on its own, behind the retry policy's back.
+        RestClient restClient = restClientBuilder
+                .baseUrl(properties.baseUrl())
+                .requestFactory(ClientHttpRequestFactoryBuilder.jdk().build())
+                .build();
+        return new AviationWeatherAirportProvider(restClient, retryRegistry.retry("aviationweather"));
     }
 
     /** Found Airports and not-found results share one bounded cache, each kept for its own TTL. */
