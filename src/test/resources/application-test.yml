@@ -12,6 +12,10 @@ aviation:
       read-timeout: 300ms
 
 resilience4j:
+  ratelimiter:
+    instances:
+      aviationweather:
+        limit-for-period: 1000 # every test shares the context: never refuse a call by accident
   circuitbreaker:
     instances:
       aviationweather:

@@ -44,6 +44,14 @@ resilience4j:
           - org.springframework.web.client.HttpServerErrorException
           - org.springframework.web.client.ResourceAccessException
           - org.springframework.web.client.HttpClientErrorException$TooManyRequests
+        ignore-exceptions: # a limiter refusal never reached the provider: neither a failure nor a success
+          - io.github.resilience4j.ratelimiter.RequestNotPermitted
+  ratelimiter:
+    instances:
+      aviationweather: # ADR-0006: below the provider's 100/min, per instance
+        limit-for-period: 90
+        limit-refresh-period: 1m # its remaining part is sent back as Retry-After
+        timeout-duration: 0s # refuse at once rather than wait for a permission
   retry:
     instances:
       aviationweather:
