@@ -22,14 +22,15 @@ class AviationWeatherAirportMapper {
     private static final Pattern DIMENSION = Pattern.compile("^(\\d{1,6})x(\\d{1,6})$");
 
     /**
-     * Picks the item whose {@code icaoId} matches the requested ICAO Code. Empty when none matches.
+     * Picks the item whose {@code icaoId} matches the requested ICAO Code, ignoring the provider's case. Empty when
+     * none matches.
      *
      * @throws InvalidPayloadException when the matching item has no {@code name}, or when nothing matches and an
      *     item has no {@code icaoId} (it may be the requested Airport, so "not found" would be a guess)
      */
     Optional<Airport> findAirport(IcaoCode requested, List<AviationWeatherAirport> items) {
         Optional<AviationWeatherAirport> match = items.stream()
-                .filter(item -> requested.value().equalsIgnoreCase(icaoIdOf(item)))
+                .filter(item -> requested.value().equals(icaoIdOf(item)))
                 .findFirst();
         if (match.isEmpty() && items.stream().anyMatch(item -> icaoIdOf(item) == null)) {
             throw new InvalidPayloadException("Airport item without icaoId");
