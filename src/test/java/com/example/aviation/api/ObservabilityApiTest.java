@@ -2,15 +2,21 @@ package com.example.aviation.api;
 
 import static com.example.aviation.api.AirportApiTestSupport.airportProviderAnswers;
 import static com.example.aviation.api.AirportApiTestSupport.assertProblemDetails;
+import static com.example.aviation.api.AirportApiTestSupport.fixture;
+import static com.example.aviation.api.AirportApiTestSupport.json;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.aviation.domain.Airport;
+import com.example.aviation.domain.IcaoCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.util.List;
+import java.util.Optional;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,6 +48,10 @@ class ObservabilityApiTest {
 
     @Autowired
     CircuitBreakerRegistry circuitBreakers;
+
+    /** The primary cache: emptied by a test to make an Airport's fresh entry expire before its TTL. */
+    @Autowired
+    Cache<IcaoCode, Optional<Airport>> airportCache;
 
     /** The context is shared: start each test cold, with the circuit closed. Meters are cumulative and never reset. */
     @BeforeEach
@@ -89,6 +99,45 @@ class ObservabilityApiTest {
         assertThat(new ObjectMapper().readTree(response.getBody()).path("status").asText()).isEqualTo("UP");
     }
 
+    /** A miss asks the Airport Provider through retry, circuit breaker and rate limiter; the repeat is a cache hit. */
+    @Test
+    void measuresEveryStepOfALookup() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        String before = scrape();
+
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        String after = scrape();
+        assertIncrease(before, after, 2, "http_server_requests_seconds_count{error=\"none\",exception=\"none\","
+                + "method=\"GET\",outcome=\"SUCCESS\",status=\"200\",uri=\"/api/v1/airports/{icaoCode}\"}");
+        assertIncrease(before, after, 1, "cache_gets_total{cache=\"airports\",result=\"miss\"}");
+        assertIncrease(before, after, 1, "cache_gets_total{cache=\"airports\",result=\"hit\"}");
+        assertIncrease(before, after, 1,
+                "resilience4j_retry_calls_total{kind=\"successful_without_retry\",name=\"aviationweather\"}");
+        assertIncrease(before, after, 1,
+                "resilience4j_circuitbreaker_calls_seconds_count{kind=\"successful\",name=\"aviationweather\"}");
+        assertThat(after).containsPattern("(?m)^resilience4j_ratelimiter_available_permissions\\{name=\"aviationweather\"\\} ");
+        assertThat(after).containsPattern("(?m)^cache_size\\{cache=\"airports-last-known-good\"\\} ");
+    }
+
+    /** ADR-0004: operators can alert on prolonged degradation. */
+    @Test
+    void countsEveryAirportServedStale() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+        airportCache.invalidate(new IcaoCode("KJFK"));
+        airportProviderAnswers("KJFK", aResponse().withStatus(503));
+        String before = scrape();
+
+        ResponseEntity<String> stale = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(stale.getHeaders().get("X-Data-Stale")).containsExactly("true");
+        String after = scrape();
+        assertIncrease(before, after, 1, "airports_served_stale_total");
+        assertIncrease(before, after, 1, "cache_gets_total{cache=\"airports-last-known-good\",result=\"hit\"}");
+    }
+
     /** Operators see Airport Provider trouble at a glance, while the probes above stay UP. */
     @Test
     void reportsTheOpenCircuitAsDownInTheOverallHealth() throws Exception {
@@ -102,6 +151,27 @@ class ObservabilityApiTest {
         JsonNode circuit = health.at("/components/circuitBreakers/details/aviationweather");
         assertThat(circuit.path("status").asText()).isEqualTo("DOWN");
         assertThat(circuit.at("/details/state").asText()).isEqualTo("OPEN");
+    }
+
+    private String scrape() {
+        ResponseEntity<String> response = http.getForEntity("/actuator/prometheus", String.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        return response.getBody();
+    }
+
+    /** Meters are cumulative across the shared context: compare two scrapes, never an absolute count. */
+    private static void assertIncrease(String before, String after, double increase, String series) {
+        assertThat(after).as("series %s", series).containsPattern("(?m)^" + Pattern.quote(series) + " ");
+        assertThat(sample(after, series) - sample(before, series)).as("increase of %s", series).isEqualTo(increase);
+    }
+
+    /** The series' value, or 0 before its first sample. */
+    private static double sample(String scrape, String series) {
+        return scrape.lines()
+                .filter(line -> line.startsWith(series + " "))
+                .mapToDouble(line -> Double.parseDouble(line.substring(series.length() + 1).trim()))
+                .findFirst()
+                .orElse(0);
     }
 
     /**
