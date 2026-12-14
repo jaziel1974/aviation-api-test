@@ -11,6 +11,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 /**
  * Turns the service's own errors into RFC 9457 Problem Details. Framework errors (unknown path, wrong method, ...)
  * are handled first by Spring's Problem Details handler ({@code spring.mvc.problemdetails.enabled}).
+ *
+ * <p>Every {@code detail} is written here for the consumer, never taken from an exception message.
  */
 @RestControllerAdvice
 class ProblemDetailsAdvice {
@@ -19,12 +21,14 @@ class ProblemDetailsAdvice {
 
     @ExceptionHandler
     ProblemDetail invalidIcaoCode(InvalidIcaoCodeException exception) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, exception.getMessage());
+        return ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_REQUEST, "The ICAO Code must be exactly four letters or digits.");
     }
 
     @ExceptionHandler
     ProblemDetail airportNotFound(AirportNotFoundException exception) {
-        return ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, exception.getMessage());
+        return ProblemDetail.forStatusAndDetail(
+                HttpStatus.NOT_FOUND, "No Airport was found for ICAO Code " + exception.icaoCode().value() + ".");
     }
 
     /** Anything else: logged in full here, never described in the response. */

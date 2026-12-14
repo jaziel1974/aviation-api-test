@@ -4,6 +4,6 @@ package com.example.aviation.domain;
 public class InvalidIcaoCodeException extends RuntimeException {
 
     public InvalidIcaoCodeException() {
-        super("The ICAO Code must be exactly four letters or digits.");
+        super("Not exactly four letters or digits");
     }
 }
