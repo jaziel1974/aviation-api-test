@@ -5,18 +5,22 @@ import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.aviation.domain.IcaoCode;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
@@ -40,6 +44,15 @@ class AirportLookupApiTest {
 
     @Value("${wiremock.server.baseUrl}")
     String wireMockBaseUrl;
+
+    @Autowired
+    Cache<IcaoCode, ?> airportCache;
+
+    /** The Spring context, and so the cache, is shared by every test: start each one cold. WireMock resets itself. */
+    @BeforeEach
+    void startWithAnEmptyCache() {
+        airportCache.invalidateAll();
+    }
 
     @Test
     void returnsTheAirportForAKnownIcaoCode() throws Exception {
@@ -81,6 +94,19 @@ class AirportLookupApiTest {
         JSONAssert.assertEquals("""
                 { "icaoCode": "KJFK" }
                 """, response.getBody(), JSONCompareMode.LENIENT);
+    }
+
+    @Test
+    void answersARepeatedLookupFromTheCacheWithoutAskingTheAirportProviderAgain() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+
+        ResponseEntity<String> first = http.getForEntity("/api/v1/airports/KJFK", String.class);
+        ResponseEntity<String> second = http.getForEntity("/api/v1/airports/kjfk", String.class);
+
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JSONAssert.assertEquals(first.getBody(), second.getBody(), JSONCompareMode.STRICT);
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 
     @Test
