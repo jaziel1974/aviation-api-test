@@ -1,10 +1,13 @@
 package com.example.aviation.api;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.io.IOException;
@@ -64,6 +67,24 @@ class AirportLookupApiTest {
                   ]
                 }
                 """, response.getBody(), JSONCompareMode.STRICT);
+    }
+
+    @Test
+    void rejectsAnInvalidIcaoCodeWithoutCallingTheAirportProvider() throws Exception {
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJF", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        JSONAssert.assertEquals("""
+                {
+                  "type": "about:blank",
+                  "title": "Bad Request",
+                  "status": 400,
+                  "detail": "The ICAO Code must be exactly four letters or digits.",
+                  "instance": "/api/v1/airports/KJF"
+                }
+                """, response.getBody(), JSONCompareMode.STRICT);
+        verify(0, anyRequestedFor(anyUrl()));
     }
 
     private static String fixture(String name) throws IOException {
