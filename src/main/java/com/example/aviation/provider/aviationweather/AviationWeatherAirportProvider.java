@@ -7,9 +7,12 @@ import com.example.aviation.domain.IcaoCode;
 import io.github.resilience4j.retry.Retry;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.http.HttpHeaders;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
@@ -60,10 +63,22 @@ public class AviationWeatherAirportProvider implements AirportProvider {
                 throw new AirportProviderException.Timeout("aviationweather.gov kept timing out", e);
             }
             throw new AirportProviderException.BadResponse("aviationweather.gov kept failing with an I/O error", e);
+        } catch (HttpClientErrorException.TooManyRequests e) {
+            throw new AirportProviderException.Unavailable(
+                    "aviationweather.gov quota exhausted", e, retryAfter(e.getResponseHeaders()));
         } catch (RestClientException e) {
             // Anything else the RestClient raises, such as an unreadable body: never retried.
             throw new AirportProviderException.BadResponse("Unusable aviationweather.gov response", e);
         }
+    }
+
+    /** The provider's {@code Retry-After} in delta-seconds; empty when absent or in another form. */
+    private static Optional<Duration> retryAfter(HttpHeaders headers) {
+        String value = headers == null ? null : headers.getFirst(HttpHeaders.RETRY_AFTER);
+        if (value == null || !value.trim().matches("\\d{1,9}")) {
+            return Optional.empty();
+        }
+        return Optional.of(Duration.ofSeconds(Long.parseLong(value.trim())));
     }
 
     /** By the cause, not the message: the JDK HttpClient throws HttpTimeoutException, socket clients a socket one. */

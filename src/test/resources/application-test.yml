@@ -1,3 +1,10 @@
+spring:
+  http:
+    client:
+      # TestRestTemplate would otherwise pick Apache HttpClient (brought in by WireMock), which retries a 503 by itself
+      # after its Retry-After: the tests must see each response exactly as a consumer gets it.
+      factory: jdk
+
 aviation:
   provider:
     aviationweather:

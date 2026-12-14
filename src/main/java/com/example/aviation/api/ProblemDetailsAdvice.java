@@ -2,10 +2,13 @@ package com.example.aviation.api;
 
 import com.example.aviation.domain.AirportProviderException;
 import com.example.aviation.domain.InvalidIcaoCodeException;
+import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
@@ -45,10 +48,26 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
     }
 
     @ExceptionHandler
+    ResponseEntity<ProblemDetail> airportProviderUnavailable(AirportProviderException.Unavailable exception) {
+        log.warn("The Airport Provider is unavailable", exception);
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                HttpStatus.SERVICE_UNAVAILABLE, "The Airport Provider is unavailable. Try again later.");
+        ResponseEntity.BodyBuilder response = ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE);
+        exception.retryAfter().ifPresent(wait -> response.header(HttpHeaders.RETRY_AFTER, wholeSeconds(wait)));
+        return response.body(problem);
+    }
+
+    @ExceptionHandler
     ProblemDetail airportProviderTimeout(AirportProviderException.Timeout exception) {
         log.warn("The Airport Provider did not answer in time", exception);
         return ProblemDetail.forStatusAndDetail(
                 HttpStatus.GATEWAY_TIMEOUT, "The Airport Provider did not answer in time. Try again later.");
+    }
+
+    /** {@code Retry-After} in whole seconds, rounded up so a consumer never comes back too early, and at least 1. */
+    private static String wholeSeconds(Duration wait) {
+        long seconds = wait.toSeconds() + (wait.getNano() > 0 ? 1 : 0);
+        return String.valueOf(Math.max(1, seconds));
     }
 
     /** Anything else: logged in full here, never described in the response. */

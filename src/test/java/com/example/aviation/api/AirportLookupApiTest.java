@@ -283,6 +283,30 @@ class AirportLookupApiTest {
     }
 
     @Test
+    void passesOnTheAirportProvidersRetryAfterWithoutRetryingWhenItsQuotaIsExhausted() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(429).withHeader("Retry-After", "30"));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        Map<String, Object> problem =
+                assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/KJFK");
+        assertThat(problem.get("detail")).isEqualTo("The Airport Provider is unavailable. Try again later.");
+        assertThat(response.getHeaders().get("Retry-After")).containsExactly("30");
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
+    void sendsNoRetryAfterWhenTheAirportProviderGaveNoneWithItsExhaustedQuota() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(429));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/KJFK");
+        assertThat(response.getHeaders().containsKey("Retry-After")).isFalse();
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
     void answersBadGatewayAfterThreeAttemptsWhenTheAirportProviderKeepsFailing() throws Exception {
         airportProviderAnswers("KJFK", aResponse().withStatus(503).withBody("aviationweather is down"));
 
