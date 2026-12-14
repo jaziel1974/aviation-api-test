@@ -12,6 +12,13 @@ aviation:
       read-timeout: 300ms
 
 resilience4j:
+  circuitbreaker:
+    instances:
+      aviationweather:
+        # Above retry's 3 attempts, so one lookup that fails every attempt never opens the circuit by itself.
+        sliding-window-size: 4
+        minimum-number-of-calls: 4
+        wait-duration-in-open-state: 10s
   retry:
     instances:
       aviationweather:

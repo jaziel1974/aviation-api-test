@@ -19,6 +19,8 @@ import com.github.tomakehurst.wiremock.client.MappingBuilder;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.http.Fault;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -66,10 +68,17 @@ class AirportLookupApiTest {
     @Autowired
     List<Cache<?, ?>> caches;
 
-    /** The Spring context, and so every cache, is shared by every test: start each one cold. WireMock resets itself. */
+    @Autowired
+    CircuitBreakerRegistry circuitBreakers;
+
+    /**
+     * The Spring context, and so every cache and circuit breaker, is shared by every test: start each one cold, with
+     * the circuit closed. WireMock resets itself.
+     */
     @BeforeEach
-    void startWithEmptyCaches() {
+    void startWithEmptyCachesAndClosedCircuits() {
         caches.forEach(Cache::invalidateAll);
+        circuitBreakers.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
     }
 
     @Test
@@ -304,6 +313,43 @@ class AirportLookupApiTest {
         assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/KJFK");
         assertThat(response.getHeaders().containsKey("Retry-After")).isFalse();
         verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /**
+     * The test profile opens the circuit after 4 calls, all failed, and keeps it open for 10 s: the first lookup fails
+     * 3 times, the second fails once more and opens it.
+     */
+    @Test
+    void stopsAskingTheFailingAirportProviderAndSaysWhenToRetry() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(503));
+        airportProviderAnswers("SBGR", aResponse().withStatus(204));
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/SBGR", String.class);
+
+        Map<String, Object> problem =
+                assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/SBGR");
+        assertThat(problem.get("detail")).isEqualTo("The Airport Provider is unavailable. Try again later.");
+        assertThat(response.getHeaders().get("Retry-After"))
+                .singleElement()
+                .satisfies(retryAfter -> assertThat(Integer.parseInt(retryAfter)).isBetween(1, 10));
+        verify(0, getRequestedFor(urlPathEqualTo("/api/data/airport")).withQueryParam("ids", equalTo("SBGR")));
+    }
+
+    /** A 429 is never retried, so 4 lookups are the 4 failed calls that open the circuit in the test profile. */
+    @Test
+    void stopsAskingTheAirportProviderOnceItKeepsReportingItsQuotaExhausted() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(429));
+        for (int lookup = 0; lookup < 4; lookup++) {
+            http.getForEntity("/api/v1/airports/KJFK", String.class);
+        }
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/KJFK");
+        assertThat(response.getHeaders().containsKey("Retry-After")).isTrue();
+        verify(4, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 
     @Test

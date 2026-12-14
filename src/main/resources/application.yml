@@ -31,6 +31,19 @@ aviation:
 # Resilience towards the Airport Provider. Instance names are lower case without separators, so environment overrides
 # such as RESILIENCE4J_RETRY_INSTANCES_AVIATIONWEATHER_MAXATTEMPTS bind to the same instance.
 resilience4j:
+  circuitbreaker:
+    instances:
+      aviationweather:
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10
+        minimum-number-of-calls: 10
+        failure-rate-threshold: 50 # percent
+        wait-duration-in-open-state: 30s # sent back as Retry-After, minus the time already waited
+        permitted-number-of-calls-in-half-open-state: 3
+        record-exceptions: # failures (ADR-0006); anything else, including not found, counts as a success
+          - org.springframework.web.client.HttpServerErrorException
+          - org.springframework.web.client.ResourceAccessException
+          - org.springframework.web.client.HttpClientErrorException$TooManyRequests
   retry:
     instances:
       aviationweather:

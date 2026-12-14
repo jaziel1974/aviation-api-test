@@ -4,6 +4,8 @@ import com.example.aviation.domain.Airport;
 import com.example.aviation.domain.AirportProvider;
 import com.example.aviation.domain.AirportProviderException;
 import com.example.aviation.domain.IcaoCode;
+import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.retry.Retry;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
@@ -21,7 +23,8 @@ import org.springframework.web.client.RestClientException;
 /**
  * The aviationweather.gov Airport Provider: {@code GET {baseUrl}/api/data/airport?ids={ICAO}&format=json}.
  *
- * <p>Only the HTTP call is retried. The payload is mapped after it, so an invalid payload is answered at once.
+ * <p>Only the HTTP call is protected: each attempt of the retry passes the circuit breaker. The payload is mapped
+ * after it, so an invalid payload is neither retried nor counted by the circuit.
  */
 public class AviationWeatherAirportProvider implements AirportProvider {
 
@@ -30,11 +33,21 @@ public class AviationWeatherAirportProvider implements AirportProvider {
 
     private final RestClient restClient;
     private final Retry retry;
+    private final CircuitBreaker circuitBreaker;
     private final AviationWeatherAirportMapper mapper = new AviationWeatherAirportMapper();
 
-    public AviationWeatherAirportProvider(RestClient restClient, Retry retry) {
+    /** {@link System#nanoTime()} when the circuit last opened, to tell how long it stays open. */
+    private volatile long circuitOpenedAt = System.nanoTime();
+
+    public AviationWeatherAirportProvider(RestClient restClient, Retry retry, CircuitBreaker circuitBreaker) {
         this.restClient = restClient;
         this.retry = retry;
+        this.circuitBreaker = circuitBreaker;
+        circuitBreaker.getEventPublisher().onStateTransition(event -> {
+            if (event.getStateTransition().getToState() == CircuitBreaker.State.OPEN) {
+                circuitOpenedAt = System.nanoTime();
+            }
+        });
     }
 
     @Override
@@ -49,13 +62,16 @@ public class AviationWeatherAirportProvider implements AirportProvider {
 
     private List<AviationWeatherAirport> fetch(IcaoCode icaoCode) {
         try {
-            return retry.executeSupplier(() -> restClient.get()
+            return retry.executeSupplier(circuitBreaker.decorateSupplier(() -> restClient.get()
                     .uri(uri -> uri.path("/api/data/airport")
                             .queryParam("ids", icaoCode.value())
                             .queryParam("format", "json")
                             .build())
                     .retrieve()
-                    .body(AIRPORTS));
+                    .body(AIRPORTS)));
+        } catch (CallNotPermittedException e) {
+            throw new AirportProviderException.Unavailable(
+                    "aviationweather.gov circuit is open", e, Optional.of(remainingOpenWait()));
         } catch (HttpServerErrorException e) {
             throw new AirportProviderException.BadResponse("aviationweather.gov kept answering " + e.getStatusCode(), e);
         } catch (ResourceAccessException e) {
@@ -70,6 +86,14 @@ public class AviationWeatherAirportProvider implements AirportProvider {
             // Anything else the RestClient raises, such as an unreadable body: never retried.
             throw new AirportProviderException.BadResponse("Unusable aviationweather.gov response", e);
         }
+    }
+
+    /** How long the circuit stays open from now: its configured wait minus the time it has been open. */
+    private Duration remainingOpenWait() {
+        Duration wait = Duration.ofMillis(
+                circuitBreaker.getCircuitBreakerConfig().getWaitIntervalFunctionInOpenState().apply(1));
+        Duration remaining = wait.minusNanos(System.nanoTime() - circuitOpenedAt);
+        return remaining.isNegative() ? Duration.ZERO : remaining;
     }
 
     /** The provider's {@code Retry-After} in delta-seconds; empty when absent or in another form. */
