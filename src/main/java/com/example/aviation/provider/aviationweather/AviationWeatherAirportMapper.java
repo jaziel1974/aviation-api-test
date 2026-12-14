@@ -6,6 +6,7 @@ import com.example.aviation.domain.Location;
 import com.example.aviation.domain.Runway;
 import com.example.aviation.domain.Surface;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -23,16 +24,17 @@ class AviationWeatherAirportMapper {
     /**
      * Picks the item whose {@code icaoId} matches the requested ICAO Code. Empty when none matches.
      *
-     * @throws InvalidPayloadException when an item has no {@code icaoId}, or the matching item has no {@code name}
+     * @throws InvalidPayloadException when the matching item has no {@code name}, or when nothing matches and an
+     *     item has no {@code icaoId} (it may be the requested Airport, so "not found" would be a guess)
      */
-    Optional<Airport> toAirport(IcaoCode requested, List<AviationWeatherAirport> items) {
-        if (items.stream().anyMatch(item -> isBlank(item.icaoId()))) {
+    Optional<Airport> findAirport(IcaoCode requested, List<AviationWeatherAirport> items) {
+        Optional<AviationWeatherAirport> match = items.stream()
+                .filter(item -> requested.value().equalsIgnoreCase(icaoIdOf(item)))
+                .findFirst();
+        if (match.isEmpty() && items.stream().anyMatch(item -> icaoIdOf(item) == null)) {
             throw new InvalidPayloadException("Airport item without icaoId");
         }
-        return items.stream()
-                .filter(item -> requested.value().equalsIgnoreCase(item.icaoId().trim()))
-                .findFirst()
-                .map(AviationWeatherAirportMapper::toAirport);
+        return match.map(AviationWeatherAirportMapper::toAirport);
     }
 
     private static Airport toAirport(AviationWeatherAirport item) {
@@ -40,13 +42,18 @@ class AviationWeatherAirportMapper {
             throw new InvalidPayloadException("Airport item without name");
         }
         return new Airport(
-                new IcaoCode(item.icaoId().trim()),
+                new IcaoCode(icaoIdOf(item)),
                 blankToNull(item.iataId()),
                 item.name().trim(),
                 new Location(item.lat(), item.lon(), item.elev(), item.country(), item.state()),
                 item.runways() == null
                         ? List.of()
                         : item.runways().stream().map(AviationWeatherAirportMapper::toRunway).toList());
+    }
+
+    /** The item's {@code icaoId}, trimmed and in upper case; null when missing. */
+    private static String icaoIdOf(AviationWeatherAirport item) {
+        return isBlank(item.icaoId()) ? null : item.icaoId().trim().toUpperCase(Locale.ROOT);
     }
 
     private static boolean isBlank(String value) {

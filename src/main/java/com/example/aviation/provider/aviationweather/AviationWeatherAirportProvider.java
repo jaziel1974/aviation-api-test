@@ -30,6 +30,6 @@ public class AviationWeatherAirportProvider implements AirportProvider {
                         .build())
                 .retrieve()
                 .body(AIRPORTS);
-        return mapper.toAirport(icaoCode, items == null ? List.of() : items);
+        return mapper.findAirport(icaoCode, items == null ? List.of() : items);
     }
 }

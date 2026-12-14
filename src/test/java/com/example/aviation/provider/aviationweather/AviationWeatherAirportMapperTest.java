@@ -8,6 +8,10 @@ import com.example.aviation.domain.IcaoCode;
 import com.example.aviation.domain.Location;
 import com.example.aviation.domain.Runway;
 import com.example.aviation.domain.Surface;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -26,20 +30,42 @@ class AviationWeatherAirportMapperTest {
     @Test
     void selectsTheItemWhoseIcaoIdMatchesIgnoringCase() {
         List<AviationWeatherAirport> items = List.of(
-                airport("KLGA", "NEW YORK/LAGUARDIA"),
-                airport("KJFK", "NEW YORK/JOHN F KENNEDY INTL"));
+                providerAirport("KLGA", "NEW YORK/LAGUARDIA"),
+                providerAirport("KJFK", "NEW YORK/JOHN F KENNEDY INTL"));
 
-        Airport airport = mapper.toAirport(new IcaoCode("kjfk"), items).orElseThrow();
+        Airport airport = mapper.findAirport(new IcaoCode("kjfk"), items).orElseThrow();
 
         assertThat(airport.name()).isEqualTo("NEW YORK/JOHN F KENNEDY INTL");
     }
 
     @Test
-    void trimsTheNameAndMapsTheLocation() {
-        AviationWeatherAirport item = new AviationWeatherAirport(
-                "KJFK", "JFK", "NEW YORK/JOHN F KENNEDY INTL ", "NY", "US", 40.6399, -73.7787, 4, List.of());
+    void ignoresTheCrypticFields() throws IOException {
+        List<AviationWeatherAirport> items;
+        try (InputStream kjfk = getClass().getResourceAsStream("/provider/aviationweather/kjfk.json")) {
+            // A plain ObjectMapper fails on unknown properties, unlike Spring Boot's.
+            items = new ObjectMapper().readValue(kjfk, new TypeReference<>() {});
+        }
 
-        Airport airport = mapper.toAirport(new IcaoCode("KJFK"), List.of(item)).orElseThrow();
+        Airport airport = mapper.findAirport(new IcaoCode("KJFK"), items).orElseThrow();
+
+        assertThat(airport.name()).isEqualTo("NEW YORK/JOHN F KENNEDY INTL");
+        assertThat(airport.runways()).hasSize(4);
+    }
+
+    @Test
+    void givesTheIcaoCodeInUpperCase() {
+        List<AviationWeatherAirport> items = List.of(providerAirport("kjfk ", "NEW YORK/JOHN F KENNEDY INTL"));
+
+        Airport airport = mapper.findAirport(new IcaoCode("KJFK"), items).orElseThrow();
+
+        assertThat(airport.icaoCode().value()).isEqualTo("KJFK");
+    }
+
+    @Test
+    void trimsTheNameAndMapsTheLocation() {
+        AviationWeatherAirport item = providerAirport("KJFK", "JFK", "NEW YORK/JOHN F KENNEDY INTL ", List.of());
+
+        Airport airport = mapper.findAirport(new IcaoCode("KJFK"), List.of(item)).orElseThrow();
 
         assertThat(airport.name()).isEqualTo("NEW YORK/JOHN F KENNEDY INTL");
         assertThat(airport.location()).isEqualTo(new Location(40.6399, -73.7787, 4, "US", "NY"));
@@ -47,20 +73,18 @@ class AviationWeatherAirportMapperTest {
 
     @Test
     void givesNoRunwaysWhenTheRunwaysFieldIsMissing() {
-        AviationWeatherAirport item = new AviationWeatherAirport(
-                "KJFK", "JFK", "NEW YORK/JOHN F KENNEDY INTL", "NY", "US", 40.6399, -73.7787, 4, null);
+        AviationWeatherAirport item = providerAirport("KJFK", "JFK", "NEW YORK/JOHN F KENNEDY INTL", null);
 
-        Airport airport = mapper.toAirport(new IcaoCode("KJFK"), List.of(item)).orElseThrow();
+        Airport airport = mapper.findAirport(new IcaoCode("KJFK"), List.of(item)).orElseThrow();
 
         assertThat(airport.runways()).isEmpty();
     }
 
     @Test
     void turnsABlankIataIdIntoNull() {
-        AviationWeatherAirport noIata = new AviationWeatherAirport(
-                "SDCO", "  ", "SOROCABA", "SP", "BR", -23.4781, -47.49, 609, List.of());
+        AviationWeatherAirport noIata = providerAirport("SDCO", "  ", "SOROCABA", List.of());
 
-        Airport airport = mapper.toAirport(new IcaoCode("SDCO"), List.of(noIata)).orElseThrow();
+        Airport airport = mapper.findAirport(new IcaoCode("SDCO"), List.of(noIata)).orElseThrow();
 
         assertThat(airport.iataCode()).isNull();
     }
@@ -112,9 +136,9 @@ class AviationWeatherAirportMapperTest {
     @NullAndEmptySource
     @ValueSource(strings = "   ")
     void treatsAMissingNameAsAnInvalidPayload(String name) {
-        List<AviationWeatherAirport> items = List.of(airport("KJFK", name));
+        List<AviationWeatherAirport> items = List.of(providerAirport("KJFK", name));
 
-        assertThatThrownBy(() -> mapper.toAirport(new IcaoCode("KJFK"), items))
+        assertThatThrownBy(() -> mapper.findAirport(new IcaoCode("KJFK"), items))
                 .isInstanceOf(InvalidPayloadException.class);
     }
 
@@ -122,26 +146,42 @@ class AviationWeatherAirportMapperTest {
     @NullAndEmptySource
     @ValueSource(strings = "   ")
     void treatsAMissingIcaoIdAsAnInvalidPayload(String icaoId) {
-        List<AviationWeatherAirport> items = List.of(airport(icaoId, "NEW YORK/JOHN F KENNEDY INTL"));
+        List<AviationWeatherAirport> items = List.of(providerAirport(icaoId, "NEW YORK/JOHN F KENNEDY INTL"));
 
-        assertThatThrownBy(() -> mapper.toAirport(new IcaoCode("KJFK"), items))
+        assertThatThrownBy(() -> mapper.findAirport(new IcaoCode("KJFK"), items))
                 .isInstanceOf(InvalidPayloadException.class);
     }
 
     @Test
-    void findsNothingWhenNoItemMatches() {
-        List<AviationWeatherAirport> items = List.of(airport("KLGA", "NEW YORK/LAGUARDIA"));
+    void ignoresAnItemWithoutIcaoIdWhenAnotherItemMatches() {
+        List<AviationWeatherAirport> items = List.of(
+                providerAirport(null, "JUNK"),
+                providerAirport("KJFK", "NEW YORK/JOHN F KENNEDY INTL"));
 
-        assertThat(mapper.toAirport(new IcaoCode("KJFK"), items)).isEmpty();
+        Airport airport = mapper.findAirport(new IcaoCode("KJFK"), items).orElseThrow();
+
+        assertThat(airport.name()).isEqualTo("NEW YORK/JOHN F KENNEDY INTL");
+    }
+
+    @Test
+    void findsNothingWhenNoItemMatches() {
+        List<AviationWeatherAirport> items = List.of(providerAirport("KLGA", "NEW YORK/LAGUARDIA"));
+
+        assertThat(mapper.findAirport(new IcaoCode("KJFK"), items)).isEmpty();
     }
 
     private Runway mapRunway(AviationWeatherRunway runway) {
-        AviationWeatherAirport item = new AviationWeatherAirport(
-                "KJFK", "JFK", "NEW YORK/JOHN F KENNEDY INTL", "NY", "US", 40.6399, -73.7787, 4, List.of(runway));
-        return mapper.toAirport(new IcaoCode("KJFK"), List.of(item)).orElseThrow().runways().getFirst();
+        AviationWeatherAirport item = providerAirport("KJFK", "JFK", "NEW YORK/JOHN F KENNEDY INTL", List.of(runway));
+        return mapper.findAirport(new IcaoCode("KJFK"), List.of(item)).orElseThrow().runways().getFirst();
     }
 
-    private static AviationWeatherAirport airport(String icaoId, String name) {
-        return new AviationWeatherAirport(icaoId, "JFK", name, "NY", "US", 40.6399, -73.7787, 4, List.of());
+    private static AviationWeatherAirport providerAirport(String icaoId, String name) {
+        return providerAirport(icaoId, "JFK", name, List.of());
+    }
+
+    /** An Airport Provider item located at KJFK; only the arguments vary between tests. */
+    private static AviationWeatherAirport providerAirport(
+            String icaoId, String iataId, String name, List<AviationWeatherRunway> runways) {
+        return new AviationWeatherAirport(icaoId, iataId, name, "NY", "US", 40.6399, -73.7787, 4, runways);
     }
 }
