@@ -17,7 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 class AirportController {
 
     /** Present, as {@code true}, only on an Airport served from the last-known-good store (ADR-0004). */
-    static final String DATA_STALE_HEADER = "X-Data-Stale";
+    private static final String DATA_STALE_HEADER = "X-Data-Stale";
 
     private final AirportService airportService;
     private final Counter servedStale;

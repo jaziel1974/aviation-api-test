@@ -408,6 +408,22 @@ class AirportLookupApiTest {
         verify(1 + 3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 
+    /** The test profile's read timeout is far below the Airport Provider's delay. */
+    @Test
+    void answersWithTheLastKnownGoodAirportFlaggedStaleWhenTheAirportProviderKeepsTimingOut() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        ResponseEntity<String> fresh = http.getForEntity("/api/v1/airports/KJFK", String.class);
+        airportCache.invalidate(new IcaoCode("KJFK"));
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")).withFixedDelay(1_000));
+
+        ResponseEntity<String> stale = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(stale.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(stale.getHeaders().get("X-Data-Stale")).containsExactly("true");
+        assertThat(stale.getBody()).isEqualTo(fresh.getBody());
+        verify(1 + 3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
     /**
      * KJFK's success and SBGR's 3 failed attempts fill the test profile's window of 4 calls, 75 % failed, which opens
      * the circuit: the Airport Provider is not asked for KJFK again.
