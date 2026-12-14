@@ -1,0 +1,12 @@
+spring:
+  application:
+    name: aviation-api
+  threads:
+    virtual:
+      enabled: true # ADR-0003
+
+aviation:
+  provider:
+    aviationweather:
+      # Override with AVIATION_PROVIDER_AVIATIONWEATHER_BASEURL
+      base-url: https://aviationweather.gov
