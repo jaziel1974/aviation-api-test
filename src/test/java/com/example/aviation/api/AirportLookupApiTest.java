@@ -214,6 +214,17 @@ class AirportLookupApiTest {
     }
 
     @Test
+    void answersBadGatewayWithoutRetryingWhenTheAirportProviderPayloadIsUnreadable() throws Exception {
+        airportProviderAnswers("KJFK", json("[ { \"icaoId\": \"KJFK\", "));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        assertThat(response.getBody()).doesNotContainIgnoringCase("json").doesNotContainIgnoringCase("exception");
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
     void answersBadGatewayWhenAnAirportProviderItemHasNoIcaoCode() throws Exception {
         airportProviderAnswers("KJFK", json("""
                 [ { "name": "NEW YORK/JOHN F KENNEDY INTL" } ]

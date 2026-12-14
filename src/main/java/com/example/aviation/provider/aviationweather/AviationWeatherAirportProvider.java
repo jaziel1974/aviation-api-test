@@ -13,6 +13,7 @@ import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 
 /**
  * The aviationweather.gov Airport Provider: {@code GET {baseUrl}/api/data/airport?ids={ICAO}&format=json}.
@@ -59,6 +60,9 @@ public class AviationWeatherAirportProvider implements AirportProvider {
                 throw new AirportProviderException.Timeout("aviationweather.gov kept timing out", e);
             }
             throw new AirportProviderException.BadResponse("aviationweather.gov kept failing with an I/O error", e);
+        } catch (RestClientException e) {
+            // Anything else the RestClient raises, such as an unreadable body: never retried.
+            throw new AirportProviderException.BadResponse("Unusable aviationweather.gov response", e);
         }
     }
 

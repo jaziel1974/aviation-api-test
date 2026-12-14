@@ -4,9 +4,6 @@ spring:
   threads:
     virtual:
       enabled: true # ADR-0003
-  mvc:
-    problemdetails:
-      enabled: true # framework errors (unknown path, wrong method, ...) as RFC 9457 Problem Details
 
 server:
   error: # Boot's fallback /error response, for errors raised outside Spring MVC: never leak internals

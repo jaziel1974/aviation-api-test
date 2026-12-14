@@ -8,15 +8,20 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 /**
- * Turns the service's own errors into RFC 9457 Problem Details. Framework errors (unknown path, wrong method, ...)
- * are handled first by Spring's Problem Details handler ({@code spring.mvc.problemdetails.enabled}).
+ * Turns every error into RFC 9457 Problem Details: framework errors (unknown path, wrong method, ...) through the
+ * inherited handlers, the service's own errors through the handlers below.
+ *
+ * <p>One advice for both, so the handler closest to the thrown type wins. With Spring Boot's separate Problem Details
+ * advice, which runs first and also matches on causes, an Airport Provider failure caused by a framework exception
+ * (such as an unreadable payload) was claimed by it, rethrown, and never reached these handlers.
  *
  * <p>Every {@code detail} is written here for the consumer, never taken from an exception message.
  */
 @RestControllerAdvice
-class ProblemDetailsAdvice {
+class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ProblemDetailsAdvice.class);
 
