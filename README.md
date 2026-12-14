@@ -115,8 +115,8 @@ The tests check only what is visible from outside: the HTTP status, the headers,
 Airport Provider received. There are three seams:
 
 - **The HTTP API, the main seam** (`@SpringBootTest` on a random port, with WireMock):
-  - `AirportLookupApiTest`: the lookup, validation, 404, the cache, retry, timeouts, the circuit breaker, a provider
-    429, the stale fallback and Problem Details;
+  - `AirportLookupApiTest`: the lookup, validation, 404, the cache, retry, timeouts, the circuit breaker, an Airport
+    Provider 429, the stale fallback and Problem Details;
   - `AirportLookupRateLimitTest`: the proactive rate limit, in its own Spring context;
   - `ObservabilityApiTest`: the actuator surface, the probes, the metrics, `X-Request-Id` and the OpenAPI description.
 - **The aviationweather.gov mapper**, unit tests: `AviationWeatherAirportMapperTest`.
@@ -131,11 +131,11 @@ run in doesn't matter.
   requested ICAO Code, the answer is 404, not 502.
 - **Not found does not clear the last-known-good store.** A not-found result from the Airport Provider does not remove
   an Airport already in the last-known-good store. If an Airport is withdrawn, it can still be served stale for up to
-  24 h, but only while the Airport Provider is failing.
-- **The rate limit is per instance.** The limiter allows 90 calls per minute in each instance. With N replicas, set
-  `RESILIENCE4J_RATELIMITER_INSTANCES_AVIATIONWEATHER_LIMITFORPERIOD` to 90 / N, or move the limiter to a shared store
-  ([ADR-0006](docs/adr/0006-proactive-and-reactive-provider-rate-limiting.md)). The 1 h cache keeps the real traffic
-  far below the quota in normal operation.
+  24 h by default, but only while the Airport Provider is failing.
+- **The rate limit is per instance.** By default, the limiter allows 90 calls per minute in each instance. With N
+  replicas, set `RESILIENCE4J_RATELIMITER_INSTANCES_AVIATIONWEATHER_LIMITFORPERIOD` to 90 / N, or move the limiter to a
+  shared store ([ADR-0006](docs/adr/0006-proactive-and-reactive-provider-rate-limiting.md)). The cache (1 h by default)
+  keeps the real traffic far below the quota in normal operation.
 - **The cache is per instance.** Each replica warms its own cache
   ([ADR-0002](docs/adr/0002-local-cache-not-redis.md)).
 - **One known log limit.** A log line that Tomcat writes after an exception escapes Spring MVC has no `requestId`.
@@ -178,14 +178,14 @@ Every error is RFC 9457 Problem Details (`application/problem+json`) with `type`
 `instance`. The `detail` is written for the consumer: it never contains Airport Provider URLs or bodies, exception
 messages or stack traces.
 
-When the Airport Provider fails, any Airport looked up successfully in the last 24 h is answered 200 with
+When the Airport Provider fails, any Airport looked up successfully in the last 24 h (by default) is answered 200 with
 `X-Data-Stale: true`. The 502, 503 and 504 below apply only when nothing is stored
 ([ADR-0004](docs/adr/0004-stale-on-error-fallback.md)).
 
 | Situation | Status | Notes |
 |---|---|---|
 | The ICAO Code is not exactly four letters or digits | 400 | The Airport Provider is not called. |
-| The Airport Provider has no such Airport (204, an empty array, or no matching `icaoId`) | 404 | Cached for 5 min. |
+| The Airport Provider has no such Airport (204, an empty array, or no matching `icaoId`) | 404 | Cached for 5 min by default. |
 | The circuit is open or the rate limiter refused, nothing stale | 503 | `Retry-After` in seconds: the circuit's remaining open-state wait, or the rest of the limiter's period. |
 | The Airport Provider answered 429, nothing stale | 503 | Passes on the Airport Provider's `Retry-After` when present. Not 429: the quota is not the caller's. |
 | Timeouts after all retries, nothing stale | 504 | |

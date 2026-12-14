@@ -7,7 +7,8 @@ services:
     # The healthcheck comes from the Dockerfile: it probes /actuator/health/liveness, never /actuator/health (ADR-0005).
     restart: unless-stopped
     # Every setting is optional: these examples repeat the defaults from application.yml, where every tunable is listed
-    # with its environment variable. Change a value here to tune the service without rebuilding the image.
+    # with its environment variable. Change a value here to tune the service without rebuilding the image. They are
+    # real overrides: when a default changes in application.yml, update or remove its entry here.
     environment:
       # Airports found by the Airport Provider stay in the cache for this long (ADR-0002).
       AVIATION_CACHE_FOUNDTTL: 1h
@@ -18,5 +19,5 @@ services:
       RESILIENCE4J_RATELIMITER_INSTANCES_AVIATIONWEATHER_LIMITFORPERIOD: 90
       # ECS JSON logs by default. Use logstash or gelf, or an empty value for plain text.
       LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
-      # A container-aware heap.
-      JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=75
+      # The Dockerfile sets JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75 (a container-aware heap). Set it here to tune the
+      # JVM.
