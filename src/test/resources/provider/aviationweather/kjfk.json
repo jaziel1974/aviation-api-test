@@ -1,0 +1,30 @@
+[
+  {
+    "icaoId": "KJFK",
+    "iataId": "JFK",
+    "faaId": "JFK",
+    "wmoId": "74486",
+    "lat": 40.6399,
+    "lon": -73.7787,
+    "elev": 4,
+    "site": "New York/JF Kennedy Intl",
+    "name": "NEW YORK/JOHN F KENNEDY INTL ",
+    "state": "NY",
+    "country": "US",
+    "priority": 1,
+    "type": "ARP",
+    "owner": "P",
+    "operator": "PANYNJ",
+    "tower": "T",
+    "beacon": "WG",
+    "magdec": "13W",
+    "passengerYN": "Y",
+    "freqs": "LCL/P,119.1;ATIS,128.725;GND/P,121.9",
+    "runways": [
+      { "id": "04L/22R", "dimension": "12079x200", "surface": "A", "alignment": 31 },
+      { "id": "04R/22L", "dimension": "8400x200", "surface": "A", "alignment": 31 },
+      { "id": "13L/31R", "dimension": "10000x150", "surface": "C", "alignment": 121 },
+      { "id": "13R/31L", "dimension": "14511x200", "surface": "C", "alignment": 121 }
+    ]
+  }
+]

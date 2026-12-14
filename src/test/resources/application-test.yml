@@ -1,0 +1,4 @@
+aviation:
+  provider:
+    aviationweather:
+      base-url: ${wiremock.server.baseUrl}

@@ -1,0 +1,74 @@
+package com.example.aviation.api;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.Test;
+import org.skyscreamer.jsonassert.JSONAssert;
+import org.skyscreamer.jsonassert.JSONCompareMode;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.test.context.ActiveProfiles;
+import org.wiremock.spring.EnableWireMock;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@ActiveProfiles("test")
+@EnableWireMock
+class AirportLookupApiTest {
+
+    @Autowired
+    TestRestTemplate http;
+
+    @Test
+    void returnsTheAirportForAKnownIcaoCode() throws Exception {
+        stubFor(get(urlPathEqualTo("/api/data/airport"))
+                .withQueryParam("ids", equalTo("KJFK"))
+                .withQueryParam("format", equalTo("json"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(fixture("kjfk.json"))));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        JSONAssert.assertEquals("""
+                {
+                  "icaoCode": "KJFK",
+                  "iataCode": "JFK",
+                  "name": "NEW YORK/JOHN F KENNEDY INTL",
+                  "location": {
+                    "latitude": 40.6399,
+                    "longitude": -73.7787,
+                    "elevationMeters": 4,
+                    "country": "US",
+                    "region": "NY"
+                  },
+                  "runways": [
+                    { "designator": "04L/22R", "lengthFeet": 12079, "widthFeet": 200, "surface": "ASPHALT" },
+                    { "designator": "04R/22L", "lengthFeet": 8400,  "widthFeet": 200, "surface": "ASPHALT" },
+                    { "designator": "13L/31R", "lengthFeet": 10000, "widthFeet": 150, "surface": "CONCRETE" },
+                    { "designator": "13R/31L", "lengthFeet": 14511, "widthFeet": 200, "surface": "CONCRETE" }
+                  ]
+                }
+                """, response.getBody(), JSONCompareMode.STRICT);
+    }
+
+    private static String fixture(String name) throws IOException {
+        try (InputStream in = AirportLookupApiTest.class.getResourceAsStream("/provider/aviationweather/" + name)) {
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+}
