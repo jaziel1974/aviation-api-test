@@ -352,6 +352,28 @@ class AirportLookupApiTest {
         verify(4, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 
+    /** The headers come at once, but the body takes far longer than the test profile's read timeout. */
+    @Test
+    void answersGatewayTimeoutAfterThreeAttemptsWhenTheAirportProviderKeepsStallingItsAnswer() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")).withChunkedDribbleDelay(5, 1_500));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.GATEWAY_TIMEOUT, "/api/v1/airports/KJFK");
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /** The headers say 200, then the body breaks off: an I/O error, retried like any other. */
+    @Test
+    void answersBadGatewayAfterThreeAttemptsWhenTheAirportProviderKeepsBreakingOffItsAnswer() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withFault(Fault.MALFORMED_RESPONSE_CHUNK));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
     @Test
     void answersBadGatewayAfterThreeAttemptsWhenTheAirportProviderKeepsFailing() throws Exception {
         airportProviderAnswers("KJFK", aResponse().withStatus(503).withBody("aviationweather is down"));

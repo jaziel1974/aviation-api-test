@@ -10,6 +10,7 @@ import io.github.resilience4j.ratelimiter.RateLimiter;
 import io.github.resilience4j.ratelimiter.RequestNotPermitted;
 import io.github.resilience4j.ratelimiter.internal.AtomicRateLimiter;
 import io.github.resilience4j.retry.Retry;
+import java.io.IOException;
 import java.net.SocketTimeoutException;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
@@ -70,13 +71,19 @@ public class AviationWeatherAirportProvider implements AirportProvider {
 
     private List<AviationWeatherAirport> fetch(IcaoCode icaoCode) {
         try {
-            Supplier<List<AviationWeatherAirport>> request = () -> restClient.get()
-                    .uri(uri -> uri.path("/api/data/airport")
-                            .queryParam("ids", icaoCode.value())
-                            .queryParam("format", "json")
-                            .build())
-                    .retrieve()
-                    .body(AIRPORTS);
+            Supplier<List<AviationWeatherAirport>> request = () -> {
+                try {
+                    return restClient.get()
+                            .uri(uri -> uri.path("/api/data/airport")
+                                    .queryParam("ids", icaoCode.value())
+                                    .queryParam("format", "json")
+                                    .build())
+                            .retrieve()
+                            .body(AIRPORTS);
+                } catch (RestClientException e) {
+                    throw asIoErrorWhenTheBodyBrokeOff(e);
+                }
+            };
             return retry.executeSupplier(
                     circuitBreaker.decorateSupplier(RateLimiter.decorateSupplier(rateLimiter, request)));
         } catch (RequestNotPermitted e) {
@@ -99,6 +106,18 @@ public class AviationWeatherAirportProvider implements AirportProvider {
             // Anything else the RestClient raises, such as an unreadable body: never retried.
             throw new AirportProviderException.BadResponse("Unusable aviationweather.gov response", e);
         }
+    }
+
+    /**
+     * Spring raises an I/O error while reading the body as a plain {@link RestClientException}, not the
+     * {@link ResourceAccessException} it uses for every other I/O error. Made one, so it is retried and counted by the
+     * circuit like the others. An unreadable payload is left alone: its direct cause is not an {@link IOException}.
+     */
+    private static RestClientException asIoErrorWhenTheBodyBrokeOff(RestClientException failure) {
+        if (!(failure instanceof ResourceAccessException) && failure.getCause() instanceof IOException ioError) {
+            return new ResourceAccessException("I/O error while reading the aviationweather.gov response", ioError);
+        }
+        return failure;
     }
 
     /** How long the circuit stays open from now: its configured wait minus the time it has been open. */
