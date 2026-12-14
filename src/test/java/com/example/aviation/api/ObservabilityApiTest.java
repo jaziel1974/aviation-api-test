@@ -20,10 +20,15 @@ import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -39,6 +44,8 @@ import org.wiremock.spring.EnableWireMock;
 @ActiveProfiles("test")
 @EnableWireMock(@ConfigureWireMock(configurationCustomizers = AirportLookupApiTest.Http1Only.class))
 class ObservabilityApiTest {
+
+    private static final String REQUEST_ID = "X-Request-Id";
 
     @Autowired
     TestRestTemplate http;
@@ -151,6 +158,85 @@ class ObservabilityApiTest {
         JsonNode circuit = health.at("/components/circuitBreakers/details/aviationweather");
         assertThat(circuit.path("status").asText()).isEqualTo("DOWN");
         assertThat(circuit.at("/details/state").asText()).isEqualTo("OPEN");
+    }
+
+    @ParameterizedTest
+    @MethodSource("wellFormedRequestIds")
+    void echoesTheRequestIdTheConsumerSent(String requestId) throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+
+        ResponseEntity<String> response = getWithRequestId("/api/v1/airports/KJFK", requestId);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().get(REQUEST_ID)).containsExactly(requestId);
+    }
+
+    static List<String> wellFormedRequestIds() {
+        return List.of("my-trace_01.A", "0b6f2a0e-5c1d-4f7e-9a3b-2d8c4e6f1a7b", "a".repeat(64));
+    }
+
+    @Test
+    void generatesARequestIdWhenTheConsumerSentNone() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().get(REQUEST_ID)).singleElement().satisfies(this::assertUuid);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "/api/v1/airports/KJF,  400",
+        "/api/v1/unknown,       404",
+        "/api/v1/airports/KJFK, 502"
+    })
+    void echoesTheRequestIdOnErrorsToo(String path, int status) throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(503));
+
+        ResponseEntity<String> response = getWithRequestId(path, "my-trace_01.A");
+
+        assertThat(response.getStatusCode().value()).isEqualTo(status);
+        assertThat(response.getHeaders().get(REQUEST_ID)).containsExactly("my-trace_01.A");
+    }
+
+    /**
+     * Only {@code [A-Za-z0-9._-]{1,64}} is reused: anything else could forge or break a log line. Raw CR/LF never
+     * reaches the service, as it ends the header line.
+     */
+    @ParameterizedTest
+    @MethodSource("malformedRequestIds")
+    void replacesAMalformedRequestIdWithAGeneratedOne(String malformed) throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+
+        ResponseEntity<String> response = getWithRequestId("/api/v1/airports/KJFK", malformed);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getHeaders().get(REQUEST_ID)).singleElement().satisfies(this::assertUuid);
+    }
+
+    static List<String> malformedRequestIds() {
+        return List.of(
+                "",
+                "two words",
+                "tab\tseparated",
+                "%0d%0a2026-12-14 INFO forged log line",
+                "<script>alert(1)</script>",
+                "{\"json\":\"injection\"}",
+                "../../etc/passwd",
+                "café",
+                "a".repeat(65),
+                "a".repeat(5_000));
+    }
+
+    private void assertUuid(String requestId) {
+        assertThat(requestId).matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+    }
+
+    private ResponseEntity<String> getWithRequestId(String path, String requestId) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.set(REQUEST_ID, requestId);
+        return http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), String.class);
     }
 
     private String scrape() {
