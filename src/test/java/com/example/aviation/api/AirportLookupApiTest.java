@@ -16,6 +16,8 @@ import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static com.github.tomakehurst.wiremock.stubbing.Scenario.STARTED;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.example.aviation.domain.Airport;
+import com.example.aviation.domain.IcaoCode;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.http.Fault;
@@ -23,6 +25,7 @@ import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
@@ -67,6 +70,10 @@ class AirportLookupApiTest {
 
     @Autowired
     CircuitBreakerRegistry circuitBreakers;
+
+    /** The primary cache: emptied by a test to make an Airport's fresh entry expire before its TTL. */
+    @Autowired
+    Cache<IcaoCode, Optional<Airport>> airportCache;
 
     /**
      * The Spring context, and so every cache and circuit breaker, is shared by every test: start each one cold, with
@@ -380,5 +387,22 @@ class AirportLookupApiTest {
         assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
         assertThat(response.getBody()).doesNotContainIgnoringCase("aviationweather");
         verify(3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
+    void answersWithTheLastKnownGoodAirportFlaggedStaleWhenTheAirportProviderKeepsFailing() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        ResponseEntity<String> fresh = http.getForEntity("/api/v1/airports/KJFK", String.class);
+        airportCache.invalidate(new IcaoCode("KJFK"));
+        airportProviderAnswers("KJFK", aResponse().withStatus(503));
+
+        ResponseEntity<String> stale = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(stale.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(stale.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(stale.getHeaders().get("X-Data-Stale")).containsExactly("true");
+        assertThat(stale.getHeaders().containsKey("Retry-After")).isFalse();
+        assertThat(stale.getBody()).isEqualTo(fresh.getBody());
+        verify(1 + 3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 }
