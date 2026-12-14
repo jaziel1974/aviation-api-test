@@ -129,6 +129,19 @@ class AirportLookupApiTest {
     }
 
     @Test
+    void answersARepeatedLookupOfAnUnknownIcaoCodeFromTheCacheWithoutAskingTheAirportProviderAgain()
+            throws Exception {
+        airportProviderAnswers("ZZZZ", aResponse().withStatus(204));
+
+        ResponseEntity<String> first = http.getForEntity("/api/v1/airports/ZZZZ", String.class);
+        ResponseEntity<String> second = http.getForEntity("/api/v1/airports/ZZZZ", String.class);
+
+        assertProblemDetails(first, HttpStatus.NOT_FOUND, "/api/v1/airports/ZZZZ");
+        assertProblemDetails(second, HttpStatus.NOT_FOUND, "/api/v1/airports/ZZZZ");
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
     void answersNotFoundWhenTheAirportProviderReturnsAnEmptyArray() throws Exception {
         airportProviderAnswers("ZZZZ", json("[]"));
 
