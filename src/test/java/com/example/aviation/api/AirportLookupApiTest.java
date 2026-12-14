@@ -93,6 +93,7 @@ class AirportLookupApiTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_JSON);
+        assertThat(response.getHeaders().containsKey("X-Data-Stale")).isFalse();
         JSONAssert.assertEquals("""
                 {
                   "icaoCode": "KJFK",
@@ -136,6 +137,7 @@ class AirportLookupApiTest {
 
         assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(second.getHeaders().containsKey("X-Data-Stale")).isFalse();
         JSONAssert.assertEquals(first.getBody(), second.getBody(), JSONCompareMode.STRICT);
         verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
@@ -404,5 +406,26 @@ class AirportLookupApiTest {
         assertThat(stale.getHeaders().containsKey("Retry-After")).isFalse();
         assertThat(stale.getBody()).isEqualTo(fresh.getBody());
         verify(1 + 3, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /**
+     * KJFK's success and SBGR's 3 failed attempts fill the test profile's window of 4 calls, 75 % failed, which opens
+     * the circuit: the Airport Provider is not asked for KJFK again.
+     */
+    @Test
+    void answersWithTheLastKnownGoodAirportFlaggedStaleWhileTheCircuitIsOpen() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        airportProviderAnswers("SBGR", aResponse().withStatus(503));
+        ResponseEntity<String> fresh = http.getForEntity("/api/v1/airports/KJFK", String.class);
+        airportCache.invalidate(new IcaoCode("KJFK"));
+        http.getForEntity("/api/v1/airports/SBGR", String.class);
+
+        ResponseEntity<String> stale = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(stale.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(stale.getHeaders().get("X-Data-Stale")).containsExactly("true");
+        assertThat(stale.getHeaders().containsKey("Retry-After")).isFalse();
+        assertThat(stale.getBody()).isEqualTo(fresh.getBody());
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")).withQueryParam("ids", equalTo("KJFK")));
     }
 }
