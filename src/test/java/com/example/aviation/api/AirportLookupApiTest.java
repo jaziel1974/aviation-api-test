@@ -428,4 +428,19 @@ class AirportLookupApiTest {
         assertThat(stale.getBody()).isEqualTo(fresh.getBody());
         verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")).withQueryParam("ids", equalTo("KJFK")));
     }
+
+    /** A stale answer is never cached: a cached one would be answered as fresh, without the header, for an hour. */
+    @Test
+    void keepsFlaggingTheLastKnownGoodAirportStaleForAsLongAsTheAirportProviderFails() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+        airportCache.invalidate(new IcaoCode("KJFK"));
+        airportProviderAnswers("KJFK", aResponse().withStatus(503));
+        http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        ResponseEntity<String> again = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(again.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(again.getHeaders().get("X-Data-Stale")).containsExactly("true");
+    }
 }
