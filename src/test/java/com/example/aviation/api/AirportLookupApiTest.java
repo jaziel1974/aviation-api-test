@@ -19,45 +19,21 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.example.aviation.domain.Airport;
 import com.example.aviation.domain.IcaoCode;
 import com.github.benmanes.caffeine.cache.Cache;
-import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.github.tomakehurst.wiremock.http.Fault;
-import io.github.resilience4j.circuitbreaker.CircuitBreaker;
-import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.test.context.ActiveProfiles;
-import org.wiremock.spring.ConfigureWireMock;
-import org.wiremock.spring.EnableWireMock;
-import org.wiremock.spring.WireMockConfigurationCustomizer;
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
-@EnableWireMock(@ConfigureWireMock(configurationCustomizers = AirportLookupApiTest.Http1Only.class))
+@AirportApiTest
 class AirportLookupApiTest {
-
-    /**
-     * The JDK HttpClient asks plain-HTTP servers for an HTTP/2 upgrade. WireMock cannot inject connection faults on an
-     * HTTP/2 connection and answers 500 instead, so it speaks HTTP/1.1 only.
-     */
-    public static class Http1Only implements WireMockConfigurationCustomizer {
-
-        @Override
-        public void customize(WireMockConfiguration configuration, ConfigureWireMock options) {
-            configuration.http2PlainDisabled(true);
-        }
-    }
 
     @Autowired
     TestRestTemplate http;
@@ -65,25 +41,9 @@ class AirportLookupApiTest {
     @Value("${wiremock.server.baseUrl}")
     String wireMockBaseUrl;
 
-    @Autowired
-    List<Cache<?, ?>> caches;
-
-    @Autowired
-    CircuitBreakerRegistry circuitBreakers;
-
     /** The primary cache: emptied by a test to make an Airport's fresh entry expire before its TTL. */
     @Autowired
     Cache<IcaoCode, Optional<Airport>> airportCache;
-
-    /**
-     * The Spring context, and so every cache and circuit breaker, is shared by every test: start each one cold, with
-     * the circuit closed. WireMock resets itself.
-     */
-    @BeforeEach
-    void startWithEmptyCachesAndClosedCircuits() {
-        caches.forEach(Cache::invalidateAll);
-        circuitBreakers.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
-    }
 
     @Test
     void returnsTheAirportForAKnownIcaoCode() throws Exception {
@@ -308,6 +268,17 @@ class AirportLookupApiTest {
         assertThat(problem.get("detail")).isEqualTo("The Airport Provider is unavailable. Try again later.");
         assertThat(response.getHeaders().get("Retry-After")).containsExactly("30");
         verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    /** A wait of 0 would invite an immediate retry into the exhausted quota: the documented minimum is 1 second. */
+    @Test
+    void asksToWaitAtLeastOneSecondWhenTheAirportProviderSaysToRetryAtOnce() throws Exception {
+        airportProviderAnswers("KJFK", aResponse().withStatus(429).withHeader("Retry-After", "0"));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.SERVICE_UNAVAILABLE, "/api/v1/airports/KJFK");
+        assertThat(response.getHeaders().get("Retry-After")).containsExactly("1");
     }
 
     @Test

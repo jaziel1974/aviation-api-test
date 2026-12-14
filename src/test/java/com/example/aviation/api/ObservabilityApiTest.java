@@ -12,13 +12,10 @@ import com.example.aviation.domain.IcaoCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.benmanes.caffeine.cache.Cache;
-import io.github.resilience4j.circuitbreaker.CircuitBreaker;
-import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -27,7 +24,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -35,40 +31,19 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
-import org.springframework.test.context.ActiveProfiles;
-import org.wiremock.spring.ConfigureWireMock;
-import org.wiremock.spring.EnableWireMock;
 
-/**
- * What operators and API consumers see beside the lookup itself: the actuator, the metrics and the API description.
- * Configured exactly like {@link AirportLookupApiTest}, so both share one cached Spring context.
- */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("test")
-@EnableWireMock(@ConfigureWireMock(configurationCustomizers = AirportLookupApiTest.Http1Only.class))
+/** What operators and API consumers see beside the lookup itself: the actuator, the metrics and the API description. */
+@AirportApiTest
 class ObservabilityApiTest {
 
-    private static final String REQUEST_ID = "X-Request-Id";
+    private static final String REQUEST_ID_HEADER = "X-Request-Id";
 
     @Autowired
     TestRestTemplate http;
 
-    @Autowired
-    List<Cache<?, ?>> caches;
-
-    @Autowired
-    CircuitBreakerRegistry circuitBreakers;
-
     /** The primary cache: emptied by a test to make an Airport's fresh entry expire before its TTL. */
     @Autowired
     Cache<IcaoCode, Optional<Airport>> airportCache;
-
-    /** The context is shared: start each test cold, with the circuit closed. Meters are cumulative and never reset. */
-    @BeforeEach
-    void startWithEmptyCachesAndClosedCircuits() {
-        caches.forEach(Cache::invalidateAll);
-        circuitBreakers.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
-    }
 
     @Test
     void exposesPrometheusMetrics() {
@@ -171,7 +146,7 @@ class ObservabilityApiTest {
         ResponseEntity<String> response = getWithRequestId("/api/v1/airports/KJFK", requestId);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getHeaders().get(REQUEST_ID)).containsExactly(requestId);
+        assertThat(response.getHeaders().get(REQUEST_ID_HEADER)).containsExactly(requestId);
     }
 
     static List<String> wellFormedRequestIds() {
@@ -185,7 +160,7 @@ class ObservabilityApiTest {
         ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getHeaders().get(REQUEST_ID)).singleElement().satisfies(this::assertUuid);
+        assertThat(response.getHeaders().get(REQUEST_ID_HEADER)).singleElement().satisfies(this::assertUuid);
     }
 
     @ParameterizedTest
@@ -200,7 +175,7 @@ class ObservabilityApiTest {
         ResponseEntity<String> response = getWithRequestId(path, "my-trace_01.A");
 
         assertThat(response.getStatusCode().value()).isEqualTo(status);
-        assertThat(response.getHeaders().get(REQUEST_ID)).containsExactly("my-trace_01.A");
+        assertThat(response.getHeaders().get(REQUEST_ID_HEADER)).containsExactly("my-trace_01.A");
     }
 
     /**
@@ -215,7 +190,7 @@ class ObservabilityApiTest {
         ResponseEntity<String> response = getWithRequestId("/api/v1/airports/KJFK", malformed);
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(response.getHeaders().get(REQUEST_ID)).singleElement().satisfies(this::assertUuid);
+        assertThat(response.getHeaders().get(REQUEST_ID_HEADER)).singleElement().satisfies(this::assertUuid);
     }
 
     static List<String> malformedRequestIds() {
@@ -251,33 +226,47 @@ class ObservabilityApiTest {
         airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
         String real = http.getForEntity("/api/v1/airports/KJFK", String.class).getBody();
 
-        JsonNode ok = airportLookupDocs().at("/responses/200");
+        JsonNode success = airportLookupDocs().at("/responses/200");
 
-        JsonNode example = ok.at("/content/application~1json/examples/KJFK/value");
+        JsonNode example = success.at("/content/application~1json/examples/KJFK/value");
         assertThat(example.isMissingNode()).as("the KJFK example is documented").isFalse();
         JSONAssert.assertEquals(real, example.toString(), JSONCompareMode.STRICT);
-        assertThat(ok.at("/headers/X-Data-Stale/description").asText()).contains("last-known-good store");
+        assertThat(success.at("/headers/X-Data-Stale/description").asText()).contains("last-known-good store");
     }
 
+    /** Each example is compared with what the service really answers in that situation, as the 200 is. */
     @ParameterizedTest
-    @CsvSource(delimiter = '|', value = {
-        "400 | Bad Request           | The ICAO Code must be exactly four letters or digits.",
-        "404 | Not Found             | No Airport was found for ICAO Code ZZZZ.",
-        "502 | Bad Gateway           | The Airport Provider returned a response that could not be used. Try again later.",
-        "503 | Service Unavailable   | The Airport Provider is unavailable. Try again later.",
-        "504 | Gateway Timeout       | The Airport Provider did not answer in time. Try again later."
-    })
-    void documentsEachErrorWithAProblemDetailsExample(int status, String title, String detail) throws Exception {
-        JsonNode error = airportLookupDocs().at("/responses/" + status);
+    @ValueSource(ints = {400, 404, 502, 503, 504})
+    void documentsEachErrorWithTheProblemDetailsTheServiceReallyAnswers(int status) throws Exception {
+        ResponseEntity<String> real = provoke(status);
+        assertThat(real.getStatusCode().value()).isEqualTo(status);
 
-        JsonNode examples = error.at("/content/application~1problem+json/examples");
+        JsonNode examples = airportLookupDocs().at("/responses/" + status + "/content/application~1problem+json/examples");
+
         assertThat(examples.size()).as("examples of the %s", status).isEqualTo(1);
-        JsonNode example = examples.elements().next().path("value");
-        assertThat(example.path("type").asText()).isEqualTo("about:blank");
-        assertThat(example.path("title").asText()).isEqualTo(title);
-        assertThat(example.path("status").asInt()).isEqualTo(status);
-        assertThat(example.path("detail").asText()).isEqualTo(detail);
-        assertThat(example.path("instance").asText()).startsWith("/api/v1/airports/");
+        JSONAssert.assertEquals(real.getBody(), examples.elements().next().path("value").toString(), JSONCompareMode.STRICT);
+    }
+
+    /** A real lookup that the service answers with {@code status}. */
+    private ResponseEntity<String> provoke(int status) {
+        return switch (status) {
+            case 400 -> http.getForEntity("/api/v1/airports/KJF", String.class);
+            case 404 -> {
+                airportProviderAnswers("ZZZZ", aResponse().withStatus(204));
+                yield http.getForEntity("/api/v1/airports/ZZZZ", String.class);
+            }
+            case 502 -> {
+                airportProviderAnswers("KJFK", aResponse().withStatus(503));
+                yield http.getForEntity("/api/v1/airports/KJFK", String.class);
+            }
+            case 503 -> openTheCircuit();
+            case 504 -> {
+                // far longer than the test profile's read timeout, on every attempt
+                airportProviderAnswers("KJFK", aResponse().withStatus(200).withFixedDelay(1_000));
+                yield http.getForEntity("/api/v1/airports/KJFK", String.class);
+            }
+            default -> throw new IllegalArgumentException("No lookup answers " + status);
+        };
     }
 
     @Test
@@ -318,7 +307,7 @@ class ObservabilityApiTest {
         JsonNode lookup = airportLookupDocs();
 
         assertThat(lookup.path("parameters"))
-                .filteredOn(parameter -> parameter.path("name").asText().equals(REQUEST_ID))
+                .filteredOn(parameter -> parameter.path("name").asText().equals(REQUEST_ID_HEADER))
                 .singleElement()
                 .satisfies(parameter -> {
                     assertThat(parameter.path("in").asText()).isEqualTo("header");
@@ -329,7 +318,7 @@ class ObservabilityApiTest {
                 .extracting(Map.Entry::getKey)
                 .containsExactlyInAnyOrder("200", "400", "404", "502", "503", "504");
         assertThat(lookup.path("responses").properties()).allSatisfy(response ->
-                assertThat(response.getValue().at("/headers/" + REQUEST_ID + "/description").asText())
+                assertThat(response.getValue().at("/headers/" + REQUEST_ID_HEADER + "/description").asText())
                         .as("X-Request-Id on the %s", response.getKey())
                         .isNotBlank());
     }
@@ -345,7 +334,7 @@ class ObservabilityApiTest {
 
     private ResponseEntity<String> getWithRequestId(String path, String requestId) {
         HttpHeaders headers = new HttpHeaders();
-        headers.set(REQUEST_ID, requestId);
+        headers.set(REQUEST_ID_HEADER, requestId);
         return http.exchange(path, HttpMethod.GET, new HttpEntity<>(headers), String.class);
     }
 
@@ -373,12 +362,15 @@ class ObservabilityApiTest {
     /**
      * The test profile opens the circuit after 4 calls, all failed: the first lookup fails 3 times, the second once
      * more. The third is refused without asking the Airport Provider.
+     *
+     * @return the third lookup's response
      */
-    private void openTheCircuit() {
+    private ResponseEntity<String> openTheCircuit() {
         airportProviderAnswers("KJFK", aResponse().withStatus(503));
         http.getForEntity("/api/v1/airports/KJFK", String.class);
         http.getForEntity("/api/v1/airports/KJFK", String.class);
-        assertThat(http.getForEntity("/api/v1/airports/KJFK", String.class).getStatusCode())
-                .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        ResponseEntity<String> refused = http.getForEntity("/api/v1/airports/KJFK", String.class);
+        assertThat(refused.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        return refused;
     }
 }
