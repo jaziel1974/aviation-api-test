@@ -5,6 +5,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.stubFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
@@ -12,11 +13,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.github.benmanes.caffeine.cache.Cache;
 import com.github.tomakehurst.wiremock.client.ResponseDefinitionBuilder;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
@@ -40,6 +44,15 @@ class AirportLookupApiTest {
 
     @Value("${wiremock.server.baseUrl}")
     String wireMockBaseUrl;
+
+    @Autowired
+    List<Cache<?, ?>> caches;
+
+    /** The Spring context, and so every cache, is shared by every test: start each one cold. WireMock resets itself. */
+    @BeforeEach
+    void startWithEmptyCaches() {
+        caches.forEach(Cache::invalidateAll);
+    }
 
     @Test
     void returnsTheAirportForAKnownIcaoCode() throws Exception {
@@ -84,6 +97,19 @@ class AirportLookupApiTest {
     }
 
     @Test
+    void answersARepeatedLookupFromTheCacheWithoutAskingTheAirportProviderAgain() throws Exception {
+        airportProviderAnswers("KJFK", json(fixture("kjfk.json")));
+
+        ResponseEntity<String> first = http.getForEntity("/api/v1/airports/KJFK", String.class);
+        ResponseEntity<String> second = http.getForEntity("/api/v1/airports/kjfk", String.class);
+
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(second.getStatusCode()).isEqualTo(HttpStatus.OK);
+        JSONAssert.assertEquals(first.getBody(), second.getBody(), JSONCompareMode.STRICT);
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
+    }
+
+    @Test
     void rejectsAnInvalidIcaoCodeWithoutCallingTheAirportProvider() throws Exception {
         ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJF", String.class);
 
@@ -100,6 +126,19 @@ class AirportLookupApiTest {
 
         Map<String, Object> problem = assertProblemDetails(response, HttpStatus.NOT_FOUND, "/api/v1/airports/zzzz");
         assertThat(problem.get("detail")).isEqualTo("No Airport was found for ICAO Code ZZZZ.");
+    }
+
+    @Test
+    void answersARepeatedLookupOfAnUnknownIcaoCodeFromTheCacheWithoutAskingTheAirportProviderAgain()
+            throws Exception {
+        airportProviderAnswers("ZZZZ", aResponse().withStatus(204));
+
+        ResponseEntity<String> first = http.getForEntity("/api/v1/airports/ZZZZ", String.class);
+        ResponseEntity<String> second = http.getForEntity("/api/v1/airports/ZZZZ", String.class);
+
+        assertProblemDetails(first, HttpStatus.NOT_FOUND, "/api/v1/airports/ZZZZ");
+        assertProblemDetails(second, HttpStatus.NOT_FOUND, "/api/v1/airports/ZZZZ");
+        verify(1, getRequestedFor(urlPathEqualTo("/api/data/airport")));
     }
 
     @Test
