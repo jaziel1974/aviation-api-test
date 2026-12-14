@@ -10,13 +10,17 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.verify;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.skyscreamer.jsonassert.JSONCompareMode;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.HttpStatus;
@@ -32,6 +36,9 @@ class AirportLookupApiTest {
 
     @Autowired
     TestRestTemplate http;
+
+    @Value("${wiremock.server.baseUrl}")
+    String wireMockBaseUrl;
 
     @Test
     void returnsTheAirportForAKnownIcaoCode() throws Exception {
@@ -138,6 +145,58 @@ class AirportLookupApiTest {
 
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+    }
+
+    @Test
+    void answersAnUnknownPathWithProblemDetails() throws Exception {
+        ResponseEntity<String> response = http.getForEntity("/api/v1/unknown", String.class);
+
+        assertProblemDetails(response, HttpStatus.NOT_FOUND, "/api/v1/unknown");
+    }
+
+    @Test
+    void answersAWrongMethodWithProblemDetails() throws Exception {
+        ResponseEntity<String> response = http.postForEntity("/api/v1/airports/KJFK", null, String.class);
+
+        assertProblemDetails(response, HttpStatus.METHOD_NOT_ALLOWED, "/api/v1/airports/KJFK");
+        verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    @Test
+    void answersAnUnexpectedFailureWithProblemDetailsThatHideTheInternals() throws Exception {
+        stubFor(get(urlPathEqualTo("/api/data/airport"))
+                .withQueryParam("ids", equalTo("KJFK"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""
+                                [ { "icaoId": "KJFK" } ]
+                                """)));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertThat(response.getStatusCode().is5xxServerError()).isTrue();
+        assertProblemDetails(response, HttpStatus.valueOf(response.getStatusCode().value()), "/api/v1/airports/KJFK");
+        assertThat(response.getBody())
+                .doesNotContainIgnoringCase("exception")
+                .doesNotContainIgnoringCase("without name")
+                .doesNotContainIgnoringCase("trace")
+                .doesNotContainIgnoringCase("aviationweather")
+                .doesNotContain(wireMockBaseUrl);
+    }
+
+    /** The response is RFC 9457 Problem Details with exactly the agreed members, and nothing else. */
+    private static void assertProblemDetails(ResponseEntity<String> response, HttpStatus status, String instance)
+            throws Exception {
+        assertThat(response.getStatusCode()).isEqualTo(status);
+        assertThat(response.getHeaders().getContentType()).isEqualTo(MediaType.APPLICATION_PROBLEM_JSON);
+        Map<String, Object> body = new ObjectMapper().readValue(response.getBody(), new TypeReference<>() {});
+        assertThat(body).containsOnlyKeys("type", "title", "status", "detail", "instance");
+        assertThat(body.get("type")).isEqualTo("about:blank");
+        assertThat(body.get("title")).isEqualTo(status.getReasonPhrase());
+        assertThat(body.get("status")).isEqualTo(status.value());
+        assertThat((String) body.get("detail")).isNotBlank();
+        assertThat(body.get("instance")).isEqualTo(instance);
     }
 
     private static String fixture(String name) throws IOException {
