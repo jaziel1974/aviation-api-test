@@ -1,5 +1,6 @@
 package com.example.aviation.api;
 
+import com.example.aviation.domain.AirportProviderException;
 import com.example.aviation.domain.InvalidIcaoCodeException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,6 +30,13 @@ class ProblemDetailsAdvice {
     ProblemDetail airportNotFound(AirportNotFoundException exception) {
         return ProblemDetail.forStatusAndDetail(
                 HttpStatus.NOT_FOUND, "No Airport was found for ICAO Code " + exception.icaoCode().value() + ".");
+    }
+
+    @ExceptionHandler
+    ProblemDetail airportProviderBadResponse(AirportProviderException.BadResponse exception) {
+        log.warn("The Airport Provider returned a response that could not be used", exception);
+        return ProblemDetail.forStatusAndDetail(
+                HttpStatus.BAD_GATEWAY, "The Airport Provider returned a response that could not be used. Try again later.");
     }
 
     /** Anything else: logged in full here, never described in the response. */

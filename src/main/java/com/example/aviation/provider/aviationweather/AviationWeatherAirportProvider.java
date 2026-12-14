@@ -2,6 +2,7 @@ package com.example.aviation.provider.aviationweather;
 
 import com.example.aviation.domain.Airport;
 import com.example.aviation.domain.AirportProvider;
+import com.example.aviation.domain.AirportProviderException;
 import com.example.aviation.domain.IcaoCode;
 import java.util.List;
 import java.util.Optional;
@@ -30,6 +31,10 @@ public class AviationWeatherAirportProvider implements AirportProvider {
                         .build())
                 .retrieve()
                 .body(AIRPORTS);
-        return mapper.findAirport(icaoCode, items == null ? List.of() : items);
+        try {
+            return mapper.findAirport(icaoCode, items == null ? List.of() : items);
+        } catch (InvalidPayloadException e) {
+            throw new AirportProviderException.BadResponse("Invalid aviationweather.gov payload", e);
+        }
     }
 }

@@ -176,22 +176,34 @@ class AirportLookupApiTest {
         verify(0, anyRequestedFor(anyUrl()));
     }
 
-    /** An Airport item without a name is the only unexpected failure reachable today; #5 turns it into a 502. */
     @Test
-    void answersAnUnexpectedFailureWithProblemDetailsThatHideTheInternals() throws Exception {
+    void answersBadGatewayThatHidesTheInternalsWhenTheAirportProviderItemHasNoName() throws Exception {
         airportProviderAnswers("KJFK", json("""
                 [ { "icaoId": "KJFK" } ]
                 """));
 
         ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
 
-        assertProblemDetails(response, HttpStatus.INTERNAL_SERVER_ERROR, "/api/v1/airports/KJFK");
+        Map<String, Object> problem = assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
+        assertThat(problem.get("detail"))
+                .isEqualTo("The Airport Provider returned a response that could not be used. Try again later.");
         assertThat(response.getBody())
                 .doesNotContainIgnoringCase("exception")
                 .doesNotContainIgnoringCase("without name")
                 .doesNotContainIgnoringCase("trace")
                 .doesNotContainIgnoringCase("aviationweather")
                 .doesNotContain(wireMockBaseUrl);
+    }
+
+    @Test
+    void answersBadGatewayWhenAnAirportProviderItemHasNoIcaoCode() throws Exception {
+        airportProviderAnswers("KJFK", json("""
+                [ { "name": "NEW YORK/JOHN F KENNEDY INTL" } ]
+                """));
+
+        ResponseEntity<String> response = http.getForEntity("/api/v1/airports/KJFK", String.class);
+
+        assertProblemDetails(response, HttpStatus.BAD_GATEWAY, "/api/v1/airports/KJFK");
     }
 
     /**
